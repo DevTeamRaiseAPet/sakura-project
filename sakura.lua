@@ -1,1161 +1,1116 @@
-local function createESP(unit)
-    local hum = unit:FindFirstChildOfClass("Humanoid")
-    local head = unit:FindFirstChild("Head") or unit:FindFirstChild("HumanoidRootPart")
-    if not hum or not head then return end
+-- Project Sakura v1.9 — Multi-Game Hub (compact full build)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local Workspace = game:GetService("Workspace")
+local UIS = game:GetService("UserInputService")
+local Tween = game:GetService("TweenService")
+local Http = game:GetService("HttpService")
+local RepStorage = game:GetService("ReplicatedStorage")
+local LP = Players.LocalPlayer
+local PGui = LP:WaitForChild("PlayerGui")
 
-    local bb = Instance.new("BillboardGui")
-    bb.Name = "SakuraESP"
-    bb.Size = UDim2.new(0, 150, 0, 68)
-    bb.StudsOffset = Vector3.new(0, 3.2, 0)
-    bb.AlwaysOnTop = true
-    bb.Adornee = head
-    bb.Parent = head
+local C = {
+    BgId = "rbxassetid://121138830524518", BgTr = 0.30,
+    Acc = Color3.fromRGB(255, 132, 168), Acc2 = Color3.fromRGB(190, 120, 255),
+    ParryEnabled = false, ParryKey = Enum.KeyCode.F, ParryDistance = 30,
+    ParryHitRatio = 0.72, ParryLeadTime = 0.05, ParryTapTime = 0.035,
+    ParryFallback = 0.34, ParryDebounce = 0.035, ParryAggressive = false,
+    FaintEnabled = false, FaintBtn = Enum.UserInputType.MouseButton2, FaintDelay = 0.12,
+    DodgeEnabled = false, DodgeKey = Enum.KeyCode.Q, DodgeThreshold = 0.28,
+    DodgeCooldown = 0.55, DodgeSpeed = 40,
+    DodgeCancelEnabled = false, DodgeCancelKey = Enum.KeyCode.Q, DodgeCancelWindow = 0.15,
+    ESPEnabled = true, ESPShowName = true, ESPShowLvl = true, ESPShowHP = true,
+    ESPShowDist = true, ESPMaxDistance = 300, ESPColor = Color3.fromRGB(255,255,255),
+    APMode = "Anim", APBreakerEnabled = false, APBreakerInterval = 0.06, APBreakerKey = Enum.KeyCode.G,
+    APNukeEnabled = false, APNukeBurst = 6, APNukeInterval = 0.025, APNukeCycle = 0.8,
+    APDistance = 35, FakeAnimWeight = 0.05, FakeAnimMinHold = 0.35, FakeAnimMaxHold = 1.5,
+    AntiSelfGuard = true, Debug = false, SafeMode = true, AutoSave = true,
+}
+local D = {}
+for k,v in pairs(C) do D[k]=v end
 
-    local barBg = Instance.new("Frame")
-    barBg.Name = "HPBarBg"
-    barBg.Size = UDim2.new(0, 7, 0, 46)
-    barBg.Position = UDim2.new(0, 2, 0.5, -23)
-    barBg.BackgroundColor3 = Color3.fromRGB(24, 22, 30)
-    barBg.BackgroundTransparency = 0.2
-    barBg.BorderSizePixel = 0
-    barBg.Parent = bb
-    Instance.new("UICorner", barBg).CornerRadius = UDim.new(0, 2)
-    local st = Instance.new("UIStroke", barBg)
-    st.Color = Color3.fromRGB(255, 255, 255)
-    st.Transparency = 0.55
+local S = {
+    Char=nil, HRP=nil, Hum=nil, Anim=nil, LastParry=0, LastDodge=0, LastFaint=0,
+    LastAPBreak=0, LastNukeCycle=0, InCount=0, InStart=0, ESP={}, Conns={}, Running=true,
+    FPS=60, Frames=0, Locked=nil, GUI=nil, Main=nil, KeyDown=false,
+}
+local Units = { list={}, lastScan=0 }
+local Obs, Tracks, AttrActive = {}, {}, {}
+local CFG_FILE = "project_sakura_config.json"
+local VERSION = "1.9"
+local GAMES = {
+    {"Link Start", "Primary target"},
+    {"Pixel Grounds", "Tested / partial"},
+    {"Deepwoken-style combat", "Timing compatible"},
+}
+local NOTES = {
+    "v1.9 — Home tab added as first tab",
+    "v1.9 — Player parry fixed (CharacterAdded + player Animators)",
+    "v1.9 — ESP left vertical HP bar (green/yellow/red) + overhead Name/Lv/HP",
+    "v1.9 — Per-attack hit-timed parry taps, combo support",
+    "v1.9 — Anti self-parry guard (APBreakerKey default G)",
+}
 
-    local barFill = Instance.new("Frame")
-    barFill.Name = "HPBarFill"
-    barFill.AnchorPoint = Vector2.new(0, 1)
-    barFill.Position = UDim2.new(0, 0, 1, 0)
-    barFill.Size = UDim2.new(1, 0, 1, 0)
-    barFill.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
-    barFill.BorderSizePixel = 0
-    barFill.Parent = barBg
-    Instance.new("UICorner", barFill).CornerRadius = UDim.new(0, 2)
+local function log(...) if C.Debug then warn("[Sakura]", ...) end end
+local function now() return tick() end
 
-    local info = Instance.new("Frame")
-    info.Size = UDim2.new(1, -20, 1, -8)
-    info.Position = UDim2.new(0, 14, 0, 4)
-    info.BackgroundTransparency = 1
-    info.Parent = bb
-
-    local function mkLabel(y, h, font)
-        local l = Instance.new("TextLabel")
-        l.Size = UDim2.new(1, 0, 0, h)
-        l.Position = UDim2.new(0, 0, 0, y)
-        l.BackgroundTransparency = 1
-        l.TextStrokeTransparency = 0.55
-        l.TextScaled = true
-        l.Font = font
-        l.Parent = info
-        return l
+local function bindChar(ch)
+    S.Char = ch
+    S.HRP = ch:WaitForChild("HumanoidRootPart", 5)
+    S.Hum = ch:WaitForChild("Humanoid", 5)
+    S.Anim = S.Hum and S.Hum:FindFirstChildOfClass("Animator")
+    if S.Hum and not S.Anim then
+        S.Anim = Instance.new("Animator"); S.Anim.Parent = S.Hum
     end
+end
+if LP.Character then bindChar(LP.Character) end
+LP.CharacterAdded:Connect(function(ch)
+    bindChar(ch)
+    Units.list[ch] = nil; Tracks[ch] = nil
+    if Obs[ch] then pcall(function() Obs[ch]:Disconnect() end); Obs[ch] = nil end
+end)
 
-    local nameL = mkLabel(0, 18, Enum.Font.GothamBold)
-    nameL.Text = unit.Name
-    nameL.TextColor3 = Config.ESPTextColor
-
-    local lvlL = mkLabel(18, 16, Enum.Font.GothamMedium)
-    lvlL.TextColor3 = Color3.fromRGB(255, 220, 230)
-
-    local hpL = mkLabel(34, 18, Enum.Font.GothamMedium)
-    hpL.TextColor3 = Color3.fromRGB(255, 255, 255)
-
-    local click = Instance.new("TextButton")
-    click.Size = UDim2.new(1, 0, 1, 0)
-    click.BackgroundTransparency = 1
-    click.Text = ""
-    click.Parent = bb
-    click.MouseButton1Click:Connect(function()
-        if isLocalModel(unit) then return end
-        State.LockedTarget = (State.LockedTarget == unit) and nil or unit
-    end)
-
-    return {
-        billboard = bb,
-        barFill = barFill,
-        nameLabel = nameL,
-        levelLabel = lvlL,
-        hpLabel = hpL,
-        unit = unit,
-    }
+local function getLocalAnim()
+    if S.Anim and S.Anim.Parent then return S.Anim end
+    local ch = LP.Character; if not ch then return nil end
+    local h = ch:FindFirstChildOfClass("Humanoid"); if not h then return nil end
+    S.Hum = h; S.Anim = h:FindFirstChildOfClass("Animator")
+    if not S.Anim then S.Anim = Instance.new("Animator"); S.Anim.Parent = h end
+    return S.Anim
 end
 
-local function updateESP(esp)
-    local unit = esp.unit
-    if not unit or not unit.Parent or isLocalModel(unit) then return end
-    local hum = unit:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-
-    local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-    if esp.barFill then
-        esp.barFill.Size = UDim2.new(1, 0, pct, 0)
-        esp.barFill.BackgroundColor3 = hpColor(pct)
-    end
-    if esp.nameLabel then
-        local plr = Players:GetPlayerFromCharacter(unit)
-        local name = unit.Name
-        if plr and plr.DisplayName and plr.DisplayName ~= "" then name = plr.DisplayName end
-        esp.nameLabel.Text = Config.ESPShowName and name or ""
-        esp.nameLabel.Visible = Config.ESPShowName
-    end
-    if esp.levelLabel then
-        local lvl = unit:GetAttribute("Level") or unit:GetAttribute("Lvl") or "?"
-        esp.levelLabel.Text = Config.ESPShowLevel and ("Lv. " .. tostring(lvl)) or ""
-        esp.levelLabel.Visible = Config.ESPShowLevel
-    end
-    if esp.hpLabel then
-        if Config.ESPShowHealth then
-            esp.hpLabel.Text = string.format("%d / %d", math.ceil(hum.Health), math.ceil(hum.MaxHealth))
-            esp.hpLabel.TextColor3 = hpColor(pct)
-        else
-            esp.hpLabel.Text = ""
+local function saveCfg()
+    if not C.AutoSave or not writefile then return end
+    pcall(function()
+        local o = {}
+        for k,v in pairs(C) do
+            if type(v)=="EnumItem" then o[k]={__e=true,t=v.EnumType.Name,n=v.Name}
+            elseif type(v)=="Color3" then o[k]={__c=true,r=v.R,g=v.G,b=v.B}
+            elseif type(v)~="Instance" and type(v)~="table" and type(v)~="function" then o[k]=v end
         end
-        esp.hpLabel.Visible = Config.ESPShowHealth
+        writefile(CFG_FILE, Http:JSONEncode(o))
+    end)
+end
+local function loadCfg()
+    if not isfile or not readfile or not isfile(CFG_FILE) then return end
+    local ok, d = pcall(function() return Http:JSONDecode(readfile(CFG_FILE)) end)
+    if not ok or type(d)~="table" then return end
+    for k,v in pairs(d) do
+        if type(v)=="table" and v.__e then local e=Enum[v.t]; if e then C[k]=e[v.n] end
+        elseif type(v)=="table" and v.__c then C[k]=Color3.new(v.r,v.g,v.b)
+        elseif D[k]~=nil and type(D[k])~="EnumItem" and type(D[k])~="Color3" then C[k]=v end
+    end
+    if C.APBreakerKey==C.ParryKey or C.APBreakerKey==C.DodgeKey or C.APBreakerKey==C.DodgeCancelKey then
+        if C.APMode=="Key" or C.APMode=="Hybrid" then C.APMode="Anim" end
+    end
+end
+loadCfg()
+
+local function canInput()
+    local t=now()
+    if t-S.InStart>1 then S.InStart=t; S.InCount=0 end
+    if C.SafeMode and S.InCount>30 then return false end
+    S.InCount+=1; return true
+end
+
+local function sendKey(key, hold)
+    if not canInput() then return false end
+    if VirtualInputManager then
+        VirtualInputManager:SendKeyEvent(true, key, false, game)
+        task.delay(hold or 0.01, function() pcall(function() VirtualInputManager:SendKeyEvent(false, key, false, game) end) end)
+        return true
+    end
+    if keytap then keytap(key.Name); return true end
+    return false
+end
+
+local function mouseNum(it)
+    if it==Enum.UserInputType.MouseButton1 then return 1 end
+    if it==Enum.UserInputType.MouseButton2 then return 2 end
+    if it==Enum.UserInputType.MouseButton3 then return 3 end
+    return 2
+end
+
+local function sendMouse(it, hold)
+    if not canInput() then return false end
+    local n = mouseNum(it)
+    if VirtualInputManager then
+        local ok = pcall(function() VirtualInputManager:SendMouseButtonEvent(0,0,n,true,game,0) end)
+        if not ok then return false end
+        task.delay(hold or 0.03, function() pcall(function() VirtualInputManager:SendMouseButtonEvent(0,0,n,false,game,0) end) end)
+        return true
+    end
+    if n==2 and mouse2click then mouse2click(); return true end
+    if n==1 and mouse1click then mouse1click(); return true end
+    return false
+end
+
+local function apKeyDangerous()
+    return C.APBreakerKey==C.ParryKey or C.APBreakerKey==C.DodgeKey or C.APBreakerKey==C.DodgeCancelKey
+end
+
+local function fireParryTap()
+    local t=now()
+    if t-S.LastParry<C.ParryDebounce or S.KeyDown or not canInput() then return false end
+    S.LastParry=t; S.KeyDown=true
+    local hold=math.clamp(C.ParryTapTime,0.02,0.09)
+    if VirtualInputManager then
+        VirtualInputManager:SendKeyEvent(true,C.ParryKey,false,game)
+        task.delay(hold,function()
+            pcall(function() VirtualInputManager:SendKeyEvent(false,C.ParryKey,false,game) end)
+            S.KeyDown=false
+        end)
+    elseif keytap then
+        keytap(C.ParryKey.Name); S.KeyDown=false
+    else
+        S.KeyDown=false; return false
+    end
+    log("parry")
+    return true
+end
+
+local EXCL = {
+    "roll","cancel","crouch","slide","freefall","jump","land","idle","walk","run","sprint",
+    "swim","climb","emote","gesture","dodge","waterdash","flip","equip","unequip","spawn",
+    "respawn","block","parry","feint","guard","shield","stance","hitreact","flinch","stun",
+    "death","die","fall","getup","sit","sleep","wave","point","cheer","laugh",
+}
+local ATK_PAT = {
+    "deathblow","telegraph","attack","slash","swing","heavy","crit","critical","m1",
+    "combo","strike","punch","kick","skill","ability","mantra","stab","shoot","cast",
+}
+local function excluded(n)
+    n=(n or ""):lower()
+    for _,p in ipairs(EXCL) do if n:find(p,1,true) then return true end end
+    return false
+end
+local function isAtkName(n)
+    if excluded(n) then return false end
+    n=(n or ""):lower()
+    for _,p in ipairs(ATK_PAT) do if n:find(p,1,true) then return true end end
+    return false
+end
+local function isAtkCandidate(track,name)
+    if excluded(name) then return false end
+    if isAtkName(name) then return true end
+    local prio=nil; pcall(function() prio=track.Priority end)
+    return prio and prio>=Enum.AnimationPriority.Action
+end
+local function isLocal(m)
+    if not m then return true end
+    if m==S.Char or m==LP.Character then return true end
+    local ch=LP.Character
+    return ch and (m==ch or m:IsDescendantOf(ch))
+end
+
+local function regTrack(model, track, name, elapsed)
+    if isLocal(model) then return end
+    local len=0; pcall(function() len=track.Length end)
+    local spd=1; pcall(function() spd=track.Speed or 1 end)
+    if not spd or spd<=0.05 then spd=1 end
+    local dur = (len and len>0.04) and (len/spd) or C.ParryFallback
+    local rem = dur*C.ParryHitRatio - (elapsed or 0)
+    if rem < -0.25 then return end
+    local hitAt = now()+rem
+    local by = Tracks[model]
+    if not by then by={}; Tracks[model]=by end
+    if by[track] then by[track].hitAt=hitAt; return end
+    by[track]={hitAt=hitAt,done=false,name=name,created=now(),track=track}
+    log("attack",model.Name,name,string.format("%.2fs",rem))
+end
+
+local function observe(model, hum)
+    if isLocal(model) or Obs[model] then return end
+    local anim = hum:FindFirstChildOfClass("Animator") or hum:FindFirstChildWhichIsA("Animator")
+    if not anim then return end
+    Obs[model] = anim.AnimationPlayed:Connect(function(tr)
+        if isLocal(model) or not tr then return end
+        local a=tr.Animation
+        local name=(a and a.Name) or tr.Name or ""
+        if name=="" then return end
+        local plr=Players:GetPlayerFromCharacter(model)
+        if plr then
+            if excluded(name) then return end
+        else
+            if not isAtkCandidate(tr,name) then return end
+        end
+        regTrack(model,tr,name,0)
+    end)
+    pcall(function()
+        for _,tr in ipairs(anim:GetPlayingAnimationTracks()) do
+            local a=tr.Animation
+            local name=(a and a.Name) or tr.Name or ""
+            if name~="" then
+                local plr=Players:GetPlayerFromCharacter(model)
+                local ok=plr and not excluded(name) or isAtkCandidate(tr,name)
+                if ok then
+                    local tp=0; pcall(function() tp=tr.TimePosition or 0 end)
+                    regTrack(model,tr,name,tp)
+                end
+            end
+        end
+    end)
+end
+
+local function scanRec(cont, out, depth)
+    if depth>8 then return end
+    for _,ch in ipairs(cont:GetChildren()) do
+        if isLocal(ch) then continue end
+        if ch:IsA("Model") then
+            local h=ch:FindFirstChildOfClass("Humanoid")
+            if h then out[ch]=h else scanRec(ch,out,depth+1) end
+        elseif ch:IsA("Folder") then scanRec(ch,out,depth+1) end
     end
 end
 
-local function removeESP(unit)
-    local esp = State.ESPObjects[unit]
-    if not esp then return end
-    if esp.billboard then esp.billboard:Destroy() end
-    State.ESPObjects[unit] = nil
+local function refreshUnits()
+    local f={}
+    for _,p in ipairs(Players:GetPlayers()) do
+        local ch=p.Character
+        if ch and not isLocal(ch) then
+            local h=ch:FindFirstChildOfClass("Humanoid")
+            if h then f[ch]=h end
+        end
+    end
+    scanRec(Workspace,f,0)
+    for m,h in pairs(f) do
+        if isLocal(m) or not h.Parent or h.Health<=0 then f[m]=nil else observe(m,h) end
+    end
+    Units.list=f; Units.lastScan=now()
+    for m in pairs(Tracks) do if not f[m] then Tracks[m]=nil end end
+    for m in pairs(AttrActive) do if not f[m] then AttrActive[m]=nil end end
+end
+refreshUnits()
+
+local function attachPlr(p)
+    if p==LP then return end
+    if p.Character then
+        local h=p.Character:FindFirstChildOfClass("Humanoid")
+        if h then observe(p.Character,h) end
+    end
+    p.CharacterAdded:Connect(function(ch)
+        local h=ch:WaitForChild("Humanoid",5)
+        if h then observe(ch,h); Units.list[ch]=h end
+    end)
+end
+for _,p in ipairs(Players:GetPlayers()) do attachPlr(p) end
+Players.PlayerAdded:Connect(attachPlr)
+
+local function hasAttr(u)
+    if not u or not u.Parent or isLocal(u) then return false end
+    if u:GetAttribute("Deathblow")==true or u:GetAttribute("Telegraph")==true
+        or u:GetAttribute("Parryable")==true or u:GetAttribute("Attacking")==true then return true end
+    local hl=u:FindFirstChildOfClass("Highlight")
+    if hl and hl.FillColor then
+        local c=hl.FillColor
+        if c.R>0.35 and c.B>0.35 and c.G<0.40 then return true end
+    end
+    return false
 end
 
-local function refreshESP()
-    if not Config.ESPEnabled then
-        for unit in pairs(State.ESPObjects) do removeESP(unit) end
-        return
+local function hasPending(u)
+    local by=Tracks[u]; if not by then return false end
+    for _,info in pairs(by) do
+        if not info.done and (info.hitAt-now())>-0.2 then return true end
     end
-    for unit in pairs(State.ESPObjects) do
-        if not unit.Parent or isLocalModel(unit) then removeESP(unit) end
+    return false
+end
+
+local function findTarget(maxD)
+    if not S.HRP or not S.HRP.Parent then return nil end
+    local md=maxD or C.ParryDistance
+    if S.Locked and S.Locked.Parent and not isLocal(S.Locked) then
+        local r=S.Locked:FindFirstChild("HumanoidRootPart") or S.Locked:FindFirstChild("Head")
+        if r and (r.Position-S.HRP.Position).Magnitude<=md*2 then return S.Locked end
+        S.Locked=nil
     end
-    if not State.HRP then return end
-    for unit in pairs(UnitCache.list) do
-        if unit.Parent and not isLocalModel(unit) then
-            local hum = unit:FindFirstChildOfClass("Humanoid")
-            if hum and hum.Health > 0 then
-                local root = unit:FindFirstChild("HumanoidRootPart") or unit:FindFirstChild("Head")
-                if root then
-                    local dist = (root.Position - State.HRP.Position).Magnitude
-                    if dist > Config.ESPMaxDistance then
-                        if State.ESPObjects[unit] then removeESP(unit) end
-                    elseif not State.ESPObjects[unit] then
-                        State.ESPObjects[unit] = createESP(unit)
-                    else
-                        updateESP(State.ESPObjects[unit])
+    local best,bd=nil,md
+    for u in pairs(Units.list) do
+        if u.Parent and not isLocal(u) then
+            local h=u:FindFirstChildOfClass("Humanoid")
+            if h and h.Health>0 then
+                local r=u:FindFirstChild("HumanoidRootPart") or u:FindFirstChild("Head")
+                if r then
+                    local d=(r.Position-S.HRP.Position).Magnitude
+                    if d<=bd and (C.ParryAggressive or hasAttr(u) or hasPending(u)) then best,bd=u,d end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function nearestLiving(maxD)
+    if not S.HRP or not S.HRP.Parent then return nil end
+    local best,bd=nil,maxD
+    for u in pairs(Units.list) do
+        if u.Parent and not isLocal(u) then
+            local h=u:FindFirstChildOfClass("Humanoid")
+            if h and h.Health>0 then
+                local r=u:FindFirstChild("HumanoidRootPart") or u:FindFirstChild("Head")
+                if r then
+                    local d=(r.Position-S.HRP.Position).Magnitude
+                    if d<=bd then best,bd=u,d end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function procTracks(t)
+    if not S.HRP or not S.HRP.Parent then return end
+    for u,by in pairs(Tracks) do
+        if not u.Parent or isLocal(u) then Tracks[u]=nil
+        else
+            local h=u:FindFirstChildOfClass("Humanoid")
+            if not h or h.Health<=0 then Tracks[u]=nil
+            else
+                local r=u:FindFirstChild("HumanoidRootPart") or u:FindFirstChild("Head")
+                local inR = r and (r.Position-S.HRP.Position).Magnitude<=C.ParryDistance
+                if inR then
+                    for tr,info in pairs(by) do
+                        if t-info.created>3.0 then by[tr]=nil
+                        elseif not info.done then
+                            local rem=info.hitAt-t
+                            if rem<-0.16 then info.done=true
+                            elseif rem<=C.ParryLeadTime and fireParryTap() then info.done=true end
+                        end
                     end
                 end
-            elseif State.ESPObjects[unit] then
-                removeESP(unit)
             end
         end
     end
 end
 
--- ============================================================
--- MAIN LOOP
--- ============================================================
-local heartbeat = RunService.Heartbeat:Connect(function(dt)
-    if not State.Running then return end
-    if not State.HRP or not State.HRP.Parent then return end
-
-    if dt and dt > 0 then
-        local inst = 1 / dt
-        State.FPS = State.FPS * 0.9 + inst * 0.1
+local function procAttrs(t)
+    if not S.HRP or not S.HRP.Parent then return end
+    for u,h in pairs(Units.list) do
+        if u.Parent and not isLocal(u) and h.Health>0 then
+            local r=u:FindFirstChild("HumanoidRootPart") or u:FindFirstChild("Head")
+            local inR = r and (r.Position-S.HRP.Position).Magnitude<=C.ParryDistance
+            local active = inR and hasAttr(u)
+            if active then
+                if not AttrActive[u] then AttrActive[u]=true; fireParryTap() end
+            else AttrActive[u]=false end
+        else AttrActive[u]=nil end
     end
+end
 
-    local t = now()
-    if t - UnitCache.lastScan >= 0.35 then
-        refreshUnits()
-    end
+local function fireDodge()
+    local t=now()
+    if t-S.LastDodge<C.DodgeCooldown then return end
+    S.LastDodge=t; sendKey(C.DodgeKey,0.01)
+end
 
-    if Config.ParryEnabled then
-        processAttackTracks(t)
-        processAttributeParries(t)
-        if Config.ParryAggressive then
-            local target = findNearestLiving(Config.ParryDistance)
-            if target then fireParryTap() end
+local function fireFaint()
+    local t=now()
+    if t-S.LastFaint<0.45 then return end
+    S.LastFaint=t
+    sendMouse(C.FaintBtn,0.03)
+    task.delay(C.FaintDelay,function() fireParryTap() end)
+end
+
+-- AP BREAKER
+local APB = { Anims={}, Seen={}, Tracks={}, Obs={}, Folder=nil, Cursor=0, Conns={} }
+local AP_EX = {"roll","cancel","crouch","slide","freefall","jump","land","idle","walk","run","sprint","swim","climb","emote","gesture","dodge","waterdash","flip","equip","unequip","spawn","respawn"}
+local function apEx(n)
+    n=(n or ""):lower()
+    for _,p in ipairs(AP_EX) do if n:find(p,1,true) then return true end end
+    return false
+end
+local function apReg(a)
+    if typeof(a)~="Instance" or not a:IsA("Animation") then return end
+    local id=a.AnimationId; if not id or id=="" or apEx(a.Name) then return end
+    if APB.Seen[id] then return end
+    APB.Seen[id]=true; table.insert(APB.Anims,{id=id,name=a.Name})
+end
+local function apObs(anim)
+    if not anim or APB.Obs[anim] then return end
+    APB.Obs[anim]=true
+    table.insert(APB.Conns, anim.AnimationPlayed:Connect(function(tr)
+        local a=tr and tr.Animation; if a then apReg(a) end
+    end))
+end
+local function apScan()
+    for _,d in ipairs(RepStorage:GetDescendants()) do if d:IsA("Animation") then apReg(d) end end
+    for _,p in ipairs(Players:GetPlayers()) do
+        local ch=p.Character
+        if ch and not isLocal(ch) then
+            for _,d in ipairs(ch:GetDescendants()) do if d:IsA("Animation") then apReg(d) end end
+            local h=ch:FindFirstChildOfClass("Humanoid")
+            local an=h and (h:FindFirstChildOfClass("Animator") or h:FindFirstChildWhichIsA("Animator"))
+            if an then apObs(an) end
         end
     end
-
-    if Config.FaintEnabled then
-        local target = findTarget(Config.ParryDistance)
-        if target then fireFaint() end
-    end
-
-    if Config.DodgeEnabled then
-        local target = findTarget(Config.ParryDistance)
-        if target then
-            local root = target:FindFirstChild("HumanoidRootPart") or target:FindFirstChild("Head")
-            if root then
-                local dist = (root.Position - State.HRP.Position).Magnitude
-                local eta = dist / math.max(Config.DodgeAttackSpeed, 1)
-                if eta <= Config.DodgeThreshold then fireDodge() end
+    for u,h in pairs(Units.list) do
+        if not isLocal(u) then
+            local an=h:FindFirstChildOfClass("Animator") or h:FindFirstChildWhichIsA("Animator")
+            if an then
+                apObs(an)
+                local ok,trs=pcall(function() return an:GetPlayingAnimationTracks() end)
+                if ok and trs then for _,tr in ipairs(trs) do if tr.Animation then apReg(tr.Animation) end end end
             end
         end
     end
-
-    if Config.DodgeCancelEnabled then
-        if t - State.LastDodge < Config.DodgeCancelWindow then
-            sendKey(Config.DodgeCancelKey, 0.008)
+end
+local function apLoad(anim, data)
+    local by=APB.Tracks[anim]; if not by then by={}; APB.Tracks[anim]=by end
+    if by[data.id] then return by[data.id] end
+    if not APB.Folder or not APB.Folder.Parent then
+        APB.Folder=Instance.new("Folder"); APB.Folder.Name="SakuraFakeAnims"; APB.Folder.Parent=RepStorage
+    end
+    local a=Instance.new("Animation"); a.AnimationId=data.id; a.Name=data.name; a.Parent=APB.Folder
+    local ok,tr=pcall(function() return anim:LoadAnimation(a) end)
+    if not ok or not tr then return nil end
+    by[data.id]=tr; return tr
+end
+function APB.playFake()
+    local an=getLocalAnim(); if not an then return false end
+    if #APB.Anims==0 then apScan(); if #APB.Anims==0 then return false end end
+    APB.Cursor+=1; if APB.Cursor>#APB.Anims then APB.Cursor=1 end
+    local data=APB.Anims[APB.Cursor]
+    local tr=apLoad(an,data); if not tr then return false end
+    pcall(function()
+        tr.Priority=Enum.AnimationPriority.Action4; tr.Looped=false
+        tr:Play(0.01,C.FakeAnimWeight,1)
+    end)
+    local hold=C.FakeAnimMinHold
+    local ok,l=pcall(function() return tr.Length end)
+    if ok and type(l)=="number" and l>0 then hold=math.clamp(l,C.FakeAnimMinHold,C.FakeAnimMaxHold) end
+    task.delay(hold,function() if tr and tr.IsPlaying then pcall(function() tr:Stop(0) end) end end)
+    return true
+end
+function APB.init()
+    apScan()
+    task.spawn(function()
+        while S.Running do
+            task.wait(6); if not S.Running then break end; apScan()
         end
-    end
-
-    runAPBreaker(t)
-    runAPNuke(t)
-
-    if Config.ESPEnabled then
-        State.Frames = State.Frames + 1
-        local stride = 1
-        if State.FPS < 30 then stride = 4
-        elseif State.FPS < 50 then stride = 2 end
-        if State.Frames >= stride then
-            State.Frames = 0
-            refreshESP()
+    end)
+end
+function APB.destroy()
+    for _,c in ipairs(APB.Conns) do pcall(function() c:Disconnect() end) end
+    APB.Conns={}
+end
+local function sendAPKey()
+    if C.AntiSelfGuard and apKeyDangerous() then return false end
+    return sendKey(C.APBreakerKey,0.008)
+end
+local function runAPB(t)
+    if not C.APBreakerEnabled or t-S.LastAPBreak<C.APBreakerInterval or not nearestLiving(C.APDistance) then return end
+    S.LastAPBreak=t
+    if C.APMode=="Anim" or C.APMode=="Hybrid" then APB.playFake() end
+    if C.APMode=="Key" or C.APMode=="Hybrid" then sendAPKey() end
+end
+local function runNuke(t)
+    if not C.APNukeEnabled or t-S.LastNukeCycle<C.APNukeCycle or not nearestLiving(C.APDistance) then return end
+    S.LastNukeCycle=t
+    task.spawn(function()
+        for _=1,C.APNukeBurst do
+            if not C.APNukeEnabled or not nearestLiving(C.APDistance) then break end
+            if C.APMode=="Anim" or C.APMode=="Hybrid" then APB.playFake() end
+            if C.APMode=="Key" or C.APMode=="Hybrid" then sendAPKey() end
+            task.wait(C.APNukeInterval)
         end
-    end
-end)
-table.insert(State.Connections, heartbeat)
-
--- ============================================================
--- NOTIFICATIONS
--- ============================================================
-local notificationGui
-local function notify(text, duration)
-    if not notificationGui then
-        notificationGui = Instance.new("ScreenGui")
-        notificationGui.Name = "SakuraToasts"
-        notificationGui.ResetOnSpawn = false
-        notificationGui.Parent = PlayerGui
-    end
-    local existing = #notificationGui:GetChildren()
-    local toast = Instance.new("Frame")
-    toast.Size = UDim2.new(0, 300, 0, 44)
-    toast.Position = UDim2.new(1, -320, 0, 20 + existing * 50)
-    toast.BackgroundColor3 = Color3.fromRGB(22, 16, 28)
-    toast.BackgroundTransparency = 0.08
-    toast.BorderSizePixel = 0
-    toast.Parent = notificationGui
-    Instance.new("UICorner", toast).CornerRadius = UDim.new(0, 10)
-    local stroke = Instance.new("UIStroke", toast)
-    stroke.Color = Config.AccentColor
-    stroke.Transparency = 0.55
-    local accent = Instance.new("Frame")
-    accent.Size = UDim2.new(0, 3, 1, -12)
-    accent.Position = UDim2.new(0, 8, 0, 6)
-    accent.BackgroundColor3 = Config.AccentColor
-    accent.BorderSizePixel = 0
-    accent.Parent = toast
-    Instance.new("UICorner", accent).CornerRadius = UDim.new(1, 0)
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(1, -34, 1, 0)
-    label.Position = UDim2.new(0, 20, 0, 0)
-    label.BackgroundTransparency = 1
-    label.Text = text
-    label.TextColor3 = Color3.fromRGB(235, 230, 240)
-    label.Font = Enum.Font.Gotham
-    label.TextSize = 13
-    label.TextXAlignment = Enum.TextXAlignment.Left
-    label.Parent = toast
-    task.delay(duration or 2.5, function()
-        local tween = TweenService:Create(toast, TweenInfo.new(0.25), { BackgroundTransparency = 1 })
-        tween:Play()
-        tween.Completed:Connect(function() toast:Destroy() end)
     end)
 end
 
--- ============================================================
+-- ESP
+local function hpCol(p) return Color3.fromHSV(math.clamp(p,0,1)*0.33,1,1) end
+local function mkESP(u)
+    local h=u:FindFirstChildOfClass("Humanoid")
+    local head=u:FindFirstChild("Head") or u:FindFirstChild("HumanoidRootPart")
+    if not h or not head then return end
+    local bb=Instance.new("BillboardGui")
+    bb.Size=UDim2.new(0,150,0,68); bb.StudsOffset=Vector3.new(0,3.2,0)
+    bb.AlwaysOnTop=true; bb.Adornee=head; bb.Parent=head
+
+    local barBg=Instance.new("Frame")
+    barBg.Size=UDim2.new(0,7,0,46); barBg.Position=UDim2.new(0,2,0.5,-23)
+    barBg.BackgroundColor3=Color3.fromRGB(24,22,30); barBg.BackgroundTransparency=0.2
+    barBg.BorderSizePixel=0; barBg.Parent=bb
+    Instance.new("UICorner",barBg).CornerRadius=UDim.new(0,2)
+    local st=Instance.new("UIStroke",barBg); st.Color=Color3.new(1,1,1); st.Transparency=0.55
+
+    local fill=Instance.new("Frame")
+    fill.AnchorPoint=Vector2.new(0,1); fill.Position=UDim2.new(0,0,1,0)
+    fill.Size=UDim2.new(1,0,1,0); fill.BackgroundColor3=Color3.fromRGB(0,255,0)
+    fill.BorderSizePixel=0; fill.Parent=barBg
+    Instance.new("UICorner",fill).CornerRadius=UDim.new(0,2)
+
+    local info=Instance.new("Frame")
+    info.Size=UDim2.new(1,-20,1,-8); info.Position=UDim2.new(0,14,0,4)
+    info.BackgroundTransparency=1; info.Parent=bb
+
+    local function lbl(y,hh,font)
+        local l=Instance.new("TextLabel")
+        l.Size=UDim2.new(1,0,0,hh); l.Position=UDim2.new(0,0,0,y)
+        l.BackgroundTransparency=1; l.TextStrokeTransparency=0.55
+        l.TextScaled=true; l.Font=font; l.Parent=info; return l
+    end
+    local nL=lbl(0,18,Enum.Font.GothamBold); nL.TextColor3=C.ESPColor
+    local lL=lbl(18,16,Enum.Font.GothamMedium); lL.TextColor3=Color3.fromRGB(255,220,230)
+    local hL=lbl(34,18,Enum.Font.GothamMedium); hL.TextColor3=Color3.new(1,1,1)
+
+    local btn=Instance.new("TextButton")
+    btn.Size=UDim2.new(1,0,1,0); btn.BackgroundTransparency=1; btn.Text=""; btn.Parent=bb
+    btn.MouseButton1Click:Connect(function()
+        if not isLocal(u) then S.Locked=(S.Locked==u) and nil or u end
+    end)
+    return {bb=bb,fill=fill,nL=nL,lL=lL,hL=hL,u=u}
+end
+local function updESP(e)
+    local u=e.u; if not u or not u.Parent or isLocal(u) then return end
+    local h=u:FindFirstChildOfClass("Humanoid"); if not h then return end
+    local pct=math.clamp(h.Health/math.max(h.MaxHealth,1),0,1)
+    e.fill.Size=UDim2.new(1,0,pct,0); e.fill.BackgroundColor3=hpCol(pct)
+    local p=Players:GetPlayerFromCharacter(u)
+    local nm=u.Name
+    if p and p.DisplayName and p.DisplayName~="" then nm=p.DisplayName end
+    e.nL.Text=C.ESPShowName and nm or ""; e.nL.Visible=C.ESPShowName
+    local lv=u:GetAttribute("Level") or u:GetAttribute("Lvl") or "?"
+    e.lL.Text=C.ESPShowLvl and ("Lv. "..tostring(lv)) or ""; e.lL.Visible=C.ESPShowLvl
+    if C.ESPShowHP then
+        e.hL.Text=string.format("%d / %d",math.ceil(h.Health),math.ceil(h.MaxHealth))
+        e.hL.TextColor3=hpCol(pct)
+    else e.hL.Text="" end
+    e.hL.Visible=C.ESPShowHP
+end
+local function rmESP(u)
+    local e=S.ESP[u]; if not e then return end
+    if e.bb then e.bb:Destroy() end; S.ESP[u]=nil
+end
+local function refreshESP()
+    if not C.ESPEnabled then for u in pairs(S.ESP) do rmESP(u) end return end
+    for u in pairs(S.ESP) do if not u.Parent or isLocal(u) then rmESP(u) end end
+    if not S.HRP then return end
+    for u in pairs(Units.list) do
+        if u.Parent and not isLocal(u) then
+            local h=u:FindFirstChildOfClass("Humanoid")
+            if h and h.Health>0 then
+                local r=u:FindFirstChild("HumanoidRootPart") or u:FindFirstChild("Head")
+                if r then
+                    local d=(r.Position-S.HRP.Position).Magnitude
+                    if d>C.ESPMaxDistance then if S.ESP[u] then rmESP(u) end
+                    elseif not S.ESP[u] then S.ESP[u]=mkESP(u)
+                    else updESP(S.ESP[u]) end
+                end
+            elseif S.ESP[u] then rmESP(u) end
+        end
+    end
+end
+
+-- MAIN LOOP
+table.insert(S.Conns, RunService.Heartbeat:Connect(function(dt)
+    if not S.Running or not S.HRP or not S.HRP.Parent then return end
+    if dt and dt>0 then S.FPS=S.FPS*0.9+(1/dt)*0.1 end
+    local t=now()
+    if t-Units.lastScan>=0.35 then refreshUnits() end
+    if C.ParryEnabled then
+        procTracks(t); procAttrs(t)
+        if C.ParryAggressive then local tg=nearestLiving(C.ParryDistance); if tg then fireParryTap() end end
+    end
+    if C.FaintEnabled then local tg=findTarget(C.ParryDistance); if tg then fireFaint() end end
+    if C.DodgeEnabled then
+        local tg=findTarget(C.ParryDistance)
+        if tg then
+            local r=tg:FindFirstChild("HumanoidRootPart") or tg:FindFirstChild("Head")
+            if r and ((r.Position-S.HRP.Position).Magnitude/math.max(C.DodgeSpeed,1))<=C.DodgeThreshold then fireDodge() end
+        end
+    end
+    if C.DodgeCancelEnabled and t-S.LastDodge<C.DodgeCancelWindow then sendKey(C.DodgeCancelKey,0.008) end
+    runAPB(t); runNuke(t)
+    if C.ESPEnabled then
+        S.Frames+=1
+        local stride = S.FPS<30 and 4 or (S.FPS<50 and 2 or 1)
+        if S.Frames>=stride then S.Frames=0; refreshESP() end
+    end
+end))
+
+-- NOTIFY
+local nGui
+local function notify(txt, dur)
+    if not nGui then
+        nGui=Instance.new("ScreenGui"); nGui.Name="SakuraToasts"; nGui.ResetOnSpawn=false; nGui.Parent=PGui
+    end
+    local t=Instance.new("Frame")
+    t.Size=UDim2.new(0,300,0,44); t.Position=UDim2.new(1,-320,0,20+#nGui:GetChildren()*50)
+    t.BackgroundColor3=Color3.fromRGB(22,16,28); t.BackgroundTransparency=0.08; t.Parent=nGui
+    Instance.new("UICorner",t).CornerRadius=UDim.new(0,10)
+    local st=Instance.new("UIStroke",t); st.Color=C.Acc; st.Transparency=0.55
+    local l=Instance.new("TextLabel")
+    l.Size=UDim2.new(1,-20,1,0); l.Position=UDim2.new(0,14,0,0); l.BackgroundTransparency=1
+    l.Text=txt; l.TextColor3=Color3.fromRGB(235,230,240); l.Font=Enum.Font.Gotham; l.TextSize=13
+    l.TextXAlignment=Enum.TextXAlignment.Left; l.Parent=t
+    task.delay(dur or 2.5,function()
+        local tw=Tween:Create(t,TweenInfo.new(0.25),{BackgroundTransparency=1}); tw:Play()
+        tw.Completed:Connect(function() t:Destroy() end)
+    end)
+end
+
 -- GUI
--- ============================================================
-local uiRefreshers = {}
-
-local function addCorner(p, r)
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, r)
-    c.Parent = p
-    return c
-end
-
-local function addStroke(p, color, tr, th)
-    local s = Instance.new("UIStroke")
-    s.Color = color
-    s.Transparency = tr or 0
-    s.Thickness = th or 1
-    s.Parent = p
-    return s
-end
+local refs={}
+local function corner(p,r) local c=Instance.new("UICorner"); c.CornerRadius=UDim.new(0,r); c.Parent=p; return c end
+local function stroke(p,col,tr,th) local s=Instance.new("UIStroke"); s.Color=col; s.Transparency=tr or 0; s.Thickness=th or 1; s.Parent=p; return s end
 
 local function buildGUI()
-    local screen = Instance.new("ScreenGui")
-    screen.Name = "ProjectSakura"
-    screen.ResetOnSpawn = false
-    screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-    screen.Parent = PlayerGui
-    State.GUI = screen
+    local sg=Instance.new("ScreenGui"); sg.Name="ProjectSakura"; sg.ResetOnSpawn=false; sg.Parent=PGui
+    S.GUI=sg
+    local main=Instance.new("Frame")
+    main.Size=UDim2.new(0,760,0,580); main.Position=UDim2.new(0.5,-380,0.5,-290)
+    main.BackgroundColor3=Color3.fromRGB(15,10,20); main.BackgroundTransparency=0.04
+    main.BorderSizePixel=0; main.Active=true; main.ClipsDescendants=true; main.Parent=sg
+    S.Main=main; corner(main,16); stroke(main,Color3.fromRGB(255,120,160),0.72,1)
 
-    local main = Instance.new("Frame")
-    main.Name = "Main"
-    main.Size = UDim2.new(0, 760, 0, 580)
-    main.Position = UDim2.new(0.5, -380, 0.5, -290)
-    main.BackgroundColor3 = Color3.fromRGB(15, 10, 20)
-    main.BackgroundTransparency = 0.04
-    main.BorderSizePixel = 0
-    main.Active = true
-    main.ClipsDescendants = true
-    main.Parent = screen
-    State.Main = main
-    addCorner(main, 16)
-    addStroke(main, Color3.fromRGB(255, 120, 160), 0.72, 1)
+    local bg=Instance.new("ImageLabel")
+    bg.Size=UDim2.new(1,0,1,0); bg.BackgroundTransparency=1; bg.Image=C.BgId
+    bg.ImageTransparency=C.BgTr; bg.ScaleType=Enum.ScaleType.Crop; bg.ZIndex=0; bg.Parent=main
+    corner(bg,16)
+    local ov=Instance.new("Frame")
+    ov.Size=UDim2.new(1,0,1,0); ov.BackgroundColor3=Color3.fromRGB(10,6,16)
+    ov.BackgroundTransparency=0.3; ov.BorderSizePixel=0; ov.ZIndex=1; ov.Parent=main
+    corner(ov,16)
 
-    local bgImage = Instance.new("ImageLabel")
-    bgImage.Size = UDim2.new(1, 0, 1, 0)
-    bgImage.BackgroundTransparency = 1
-    bgImage.Image = Config.BackgroundImageId
-    bgImage.ImageTransparency = Config.BackgroundTransparency
-    bgImage.ScaleType = Enum.ScaleType.Crop
-    bgImage.ZIndex = 0
-    bgImage.Parent = main
-    addCorner(bgImage, 16)
+    local hdr=Instance.new("Frame")
+    hdr.Size=UDim2.new(1,0,0,64); hdr.BackgroundColor3=Color3.fromRGB(18,12,24)
+    hdr.BackgroundTransparency=0.22; hdr.BorderSizePixel=0; hdr.ZIndex=4; hdr.Parent=main
 
-    local overlay = Instance.new("Frame")
-    overlay.Size = UDim2.new(1, 0, 1, 0)
-    overlay.BackgroundColor3 = Color3.fromRGB(10, 6, 16)
-    overlay.BackgroundTransparency = 0.30
-    overlay.BorderSizePixel = 0
-    overlay.ZIndex = 1
-    overlay.Parent = main
-    addCorner(overlay, 16)
+    local ico=Instance.new("Frame")
+    ico.Size=UDim2.new(0,38,0,38); ico.Position=UDim2.new(0,18,0.5,-19)
+    ico.BackgroundColor3=C.Acc; ico.BorderSizePixel=0; ico.ZIndex=6; ico.Parent=hdr; corner(ico,11)
+    local gl=Instance.new("TextLabel")
+    gl.Size=UDim2.new(1,0,1,0); gl.BackgroundTransparency=1; gl.Text="桜"
+    gl.TextColor3=Color3.fromRGB(26,12,22); gl.Font=Enum.Font.GothamBold; gl.TextSize=20
+    gl.ZIndex=7; gl.Parent=ico
 
-    local header = Instance.new("Frame")
-    header.Size = UDim2.new(1, 0, 0, 64)
-    header.BackgroundColor3 = Color3.fromRGB(18, 12, 24)
-    header.BackgroundTransparency = 0.22
-    header.BorderSizePixel = 0
-    header.ZIndex = 4
-    header.Parent = main
+    local bT=Instance.new("TextLabel")
+    bT.Size=UDim2.new(0,240,0,20); bT.Position=UDim2.new(0,68,0,13); bT.BackgroundTransparency=1
+    bT.Text="PROJECT SAKURA"; bT.TextColor3=Color3.fromRGB(255,225,235)
+    bT.TextXAlignment=Enum.TextXAlignment.Left; bT.Font=Enum.Font.GothamBold; bT.TextSize=15
+    bT.ZIndex=6; bT.Parent=hdr
 
-    local brandIcon = Instance.new("Frame")
-    brandIcon.Size = UDim2.new(0, 38, 0, 38)
-    brandIcon.Position = UDim2.new(0, 18, 0.5, -19)
-    brandIcon.BackgroundColor3 = Config.AccentColor
-    brandIcon.BorderSizePixel = 0
-    brandIcon.ZIndex = 6
-    brandIcon.Parent = header
-    addCorner(brandIcon, 11)
+    local bS=Instance.new("TextLabel")
+    bS.Size=UDim2.new(0,320,0,14); bS.Position=UDim2.new(0,68,0,33); bS.BackgroundTransparency=1
+    bS.Text="MULTI-GAME AUTOMATION SUITE  •  v"..VERSION; bS.TextColor3=Color3.fromRGB(170,150,185)
+    bS.TextXAlignment=Enum.TextXAlignment.Left; bS.Font=Enum.Font.Gotham; bS.TextSize=9
+    bS.ZIndex=6; bS.Parent=hdr
 
-    local brandGlyph = Instance.new("TextLabel")
-    brandGlyph.Size = UDim2.new(1, 0, 1, 0)
-    brandGlyph.BackgroundTransparency = 1
-    brandGlyph.Text = "桜"
-    brandGlyph.TextColor3 = Color3.fromRGB(26, 12, 22)
-    brandGlyph.Font = Enum.Font.GothamBold
-    brandGlyph.TextSize = 20
-    brandGlyph.ZIndex = 7
-    brandGlyph.Parent = brandIcon
-
-    local brandTitle = Instance.new("TextLabel")
-    brandTitle.Size = UDim2.new(0, 240, 0, 20)
-    brandTitle.Position = UDim2.new(0, 68, 0, 13)
-    brandTitle.BackgroundTransparency = 1
-    brandTitle.Text = "PROJECT SAKURA"
-    brandTitle.TextColor3 = Color3.fromRGB(255, 225, 235)
-    brandTitle.TextXAlignment = Enum.TextXAlignment.Left
-    brandTitle.Font = Enum.Font.GothamBold
-    brandTitle.TextSize = 15
-    brandTitle.ZIndex = 6
-    brandTitle.Parent = header
-
-    local brandSub = Instance.new("TextLabel")
-    brandSub.Size = UDim2.new(0, 300, 0, 14)
-    brandSub.Position = UDim2.new(0, 68, 0, 33)
-    brandSub.BackgroundTransparency = 1
-    brandSub.Text = "MULTI-GAME AUTOMATION SUITE  •  v" .. VERSION
-    brandSub.TextColor3 = Color3.fromRGB(170, 150, 185)
-    brandSub.TextXAlignment = Enum.TextXAlignment.Left
-    brandSub.Font = Enum.Font.Gotham
-    brandSub.TextSize = 9
-    brandSub.ZIndex = 6
-    brandSub.Parent = header
-
-    local statHolder = Instance.new("Frame")
-    statHolder.Size = UDim2.new(0, 320, 0, 26)
-    statHolder.Position = UDim2.new(1, -420, 0.5, -13)
-    statHolder.BackgroundTransparency = 1
-    statHolder.ZIndex = 6
-    statHolder.Parent = header
-
-    local statLayout = Instance.new("UIListLayout")
-    statLayout.FillDirection = Enum.FillDirection.Horizontal
-    statLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-    statLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-    statLayout.Padding = UDim.new(0, 8)
-    statLayout.Parent = statHolder
-
-    local function makePill(text, accent)
-        local p = Instance.new("Frame")
-        p.Size = UDim2.new(0, 92, 0, 24)
-        p.BackgroundColor3 = Color3.fromRGB(26, 18, 34)
-        p.BorderSizePixel = 0
-        p.Parent = statHolder
-        addCorner(p, 12)
-        addStroke(p, accent or Config.AccentColor, 0.75, 1)
-        local l = Instance.new("TextLabel")
-        l.Size = UDim2.new(1, 0, 1, 0)
-        l.BackgroundTransparency = 1
-        l.Text = text
-        l.TextColor3 = accent or Config.AccentColor
-        l.Font = Enum.Font.GothamMedium
-        l.TextSize = 10
-        l.Parent = p
+    local stat=Instance.new("Frame")
+    stat.Size=UDim2.new(0,260,0,26); stat.Position=UDim2.new(1,-360,0.5,-13)
+    stat.BackgroundTransparency=1; stat.ZIndex=6; stat.Parent=hdr
+    local sl=Instance.new("UIListLayout",stat)
+    sl.FillDirection=Enum.FillDirection.Horizontal; sl.HorizontalAlignment=Enum.HorizontalAlignment.Right
+    sl.VerticalAlignment=Enum.VerticalAlignment.Center; sl.Padding=UDim.new(0,6)
+    local function pill(txt,col)
+        local p=Instance.new("Frame"); p.Size=UDim2.new(0,84,0,24)
+        p.BackgroundColor3=Color3.fromRGB(26,18,34); p.BackgroundTransparency=0.15
+        p.BorderSizePixel=0; p.Parent=stat; corner(p,12); stroke(p,col or C.Acc,0.75,1)
+        local l=Instance.new("TextLabel"); l.Size=UDim2.new(1,0,1,0); l.BackgroundTransparency=1
+        l.Text=txt; l.TextColor3=col or C.Acc; l.Font=Enum.Font.GothamMedium; l.TextSize=10; l.Parent=p
         return l
     end
+    local fpsP=pill("FPS 60"); local cacheP=pill("CACHE 0",C.Acc2); local lockP=pill("LOCK NONE",Color3.fromRGB(255,190,120))
 
-    local fpsPill = makePill("FPS 60")
-    local cachePill = makePill("CACHE 0", Config.AccentSecondary)
-    local lockPill = makePill("LOCK NONE", Color3.fromRGB(255, 190, 120))
-
-    local function makeWinBtn(text)
-        local b = Instance.new("TextButton")
-        b.Size = UDim2.new(0, 30, 0, 28)
-        b.BackgroundColor3 = Color3.fromRGB(30, 20, 40)
-        b.Text = text
-        b.TextColor3 = Color3.fromRGB(220, 200, 230)
-        b.Font = Enum.Font.GothamMedium
-        b.TextSize = 14
-        b.AutoButtonColor = false
-        b.ZIndex = 7
-        b.Parent = header
-        addCorner(b, 8)
-        addStroke(b, Color3.fromRGB(255, 180, 210), 0.8, 1)
-        return b
+    local function wbtn(txt)
+        local b=Instance.new("TextButton"); b.Size=UDim2.new(0,30,0,28)
+        b.BackgroundColor3=Color3.fromRGB(30,20,40); b.BackgroundTransparency=0.2
+        b.Text=txt; b.TextColor3=Color3.fromRGB(220,200,230); b.Font=Enum.Font.GothamMedium
+        b.TextSize=14; b.AutoButtonColor=false; b.ZIndex=7; b.Parent=hdr; corner(b,8)
+        stroke(b,Color3.fromRGB(255,180,210),0.8,1); return b
     end
+    local closeB=wbtn("✕"); closeB.Position=UDim2.new(1,-42,0.5,-14)
+    local minB=wbtn("—"); minB.Position=UDim2.new(1,-80,0.5,-14)
 
-    local closeBtn = makeWinBtn("✕")
-    closeBtn.Position = UDim2.new(1, -42, 0.5, -14)
-    local minBtn = makeWinBtn("—")
-    minBtn.Position = UDim2.new(1, -80, 0.5, -14)
-
-    local dragging = false
-    local dragStart, startPos
-    header.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = main.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragging = false end
-            end)
+    local drag=false; local ds,sp
+    hdr.InputBegan:Connect(function(inp)
+        if inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.Touch then
+            drag=true; ds=inp.Position; sp=main.Position
+            inp.Changed:Connect(function() if inp.UserInputState==Enum.UserInputState.End then drag=false end end)
         end
     end)
-    UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            local d = input.Position - dragStart
-            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    UIS.InputChanged:Connect(function(inp)
+        if drag and (inp.UserInputType==Enum.UserInputType.MouseMovement or inp.UserInputType==Enum.UserInputType.Touch) then
+            local d=inp.Position-ds
+            main.Position=UDim2.new(sp.X.Scale,sp.X.Offset+d.X,sp.Y.Scale,sp.Y.Offset+d.Y)
         end
     end)
 
-    local sidebar = Instance.new("Frame")
-    sidebar.Size = UDim2.new(0, 172, 1, -84)
-    sidebar.Position = UDim2.new(0, 16, 0, 74)
-    sidebar.BackgroundColor3 = Color3.fromRGB(20, 14, 28)
-    sidebar.BackgroundTransparency = 0.22
-    sidebar.BorderSizePixel = 0
-    sidebar.ZIndex = 4
-    sidebar.Parent = main
-    addCorner(sidebar, 12)
-    addStroke(sidebar, Color3.fromRGB(255, 150, 185), 0.85, 1)
+    local side=Instance.new("Frame")
+    side.Size=UDim2.new(0,172,1,-84); side.Position=UDim2.new(0,16,0,74)
+    side.BackgroundColor3=Color3.fromRGB(20,14,28); side.BackgroundTransparency=0.22
+    side.BorderSizePixel=0; side.ZIndex=4; side.Parent=main; corner(side,12)
+    stroke(side,Color3.fromRGB(255,150,185),0.85,1)
 
-    local navHolder = Instance.new("Frame")
-    navHolder.Size = UDim2.new(1, -16, 0, 280)
-    navHolder.Position = UDim2.new(0, 8, 0, 14)
-    navHolder.BackgroundTransparency = 1
-    navHolder.ZIndex = 5
-    navHolder.Parent = sidebar
-    local navLayout = Instance.new("UIListLayout")
-    navLayout.FillDirection = Enum.FillDirection.Vertical
-    navLayout.Padding = UDim.new(0, 6)
-    navLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    navLayout.Parent = navHolder
+    local nav=Instance.new("Frame")
+    nav.Size=UDim2.new(1,-16,0,280); nav.Position=UDim2.new(0,8,0,14)
+    nav.BackgroundTransparency=1; nav.ZIndex=5; nav.Parent=side
+    local nl=Instance.new("UIListLayout",nav)
+    nl.FillDirection=Enum.FillDirection.Vertical; nl.Padding=UDim.new(0,6); nl.SortOrder=Enum.SortOrder.LayoutOrder
 
-    local footerStatus = Instance.new("TextLabel")
-    footerStatus.Size = UDim2.new(1, -16, 0, 60)
-    footerStatus.Position = UDim2.new(0, 8, 1, -76)
-    footerStatus.BackgroundColor3 = Color3.fromRGB(28, 20, 38)
-    footerStatus.BackgroundTransparency = 0.25
-    footerStatus.TextColor3 = Color3.fromRGB(190, 180, 205)
-    footerStatus.TextXAlignment = Enum.TextXAlignment.Left
-    footerStatus.TextYAlignment = Enum.TextYAlignment.Top
-    footerStatus.Font = Enum.Font.Gotham
-    footerStatus.TextSize = 10
-    footerStatus.ZIndex = 5
-    footerStatus.Parent = sidebar
-    addCorner(footerStatus, 10)
-    addStroke(footerStatus, Color3.fromRGB(255, 150, 185), 0.88, 1)
+    local fStat=Instance.new("TextLabel")
+    fStat.Size=UDim2.new(1,-16,0,60); fStat.Position=UDim2.new(0,8,1,-76)
+    fStat.BackgroundColor3=Color3.fromRGB(28,20,38); fStat.BackgroundTransparency=0.25
+    fStat.TextColor3=Color3.fromRGB(190,180,205); fStat.TextXAlignment=Enum.TextXAlignment.Left
+    fStat.TextYAlignment=Enum.TextYAlignment.Top; fStat.Font=Enum.Font.Gotham; fStat.TextSize=10
+    fStat.ZIndex=5; fStat.Parent=side; corner(fStat,10); stroke(fStat,Color3.fromRGB(255,150,185),0.88,1)
 
-    local contentArea = Instance.new("Frame")
-    contentArea.Size = UDim2.new(1, -208, 1, -82)
-    contentArea.Position = UDim2.new(0, 200, 0, 72)
-    contentArea.BackgroundTransparency = 1
-    contentArea.ZIndex = 4
-    contentArea.Parent = main
+    local ca=Instance.new("Frame")
+    ca.Size=UDim2.new(1,-208,1,-82); ca.Position=UDim2.new(0,200,0,72)
+    ca.BackgroundTransparency=1; ca.ZIndex=4; ca.Parent=main
 
-    local pageTitle = Instance.new("TextLabel")
-    pageTitle.Size = UDim2.new(1, 0, 0, 26)
-    pageTitle.BackgroundTransparency = 1
-    pageTitle.Text = "Home"
-    pageTitle.TextColor3 = Color3.fromRGB(255, 230, 238)
-    pageTitle.TextXAlignment = Enum.TextXAlignment.Left
-    pageTitle.Font = Enum.Font.GothamBold
-    pageTitle.TextSize = 19
-    pageTitle.ZIndex = 5
-    pageTitle.Parent = contentArea
+    local pTitle=Instance.new("TextLabel")
+    pTitle.Size=UDim2.new(1,0,0,26); pTitle.BackgroundTransparency=1
+    pTitle.Text="Home"; pTitle.TextColor3=Color3.fromRGB(255,230,238)
+    pTitle.TextXAlignment=Enum.TextXAlignment.Left; pTitle.Font=Enum.Font.GothamBold
+    pTitle.TextSize=19; pTitle.ZIndex=5; pTitle.Parent=ca
 
-    local pageSub = Instance.new("TextLabel")
-    pageSub.Size = UDim2.new(1, 0, 0, 16)
-    pageSub.Position = UDim2.new(0, 0, 0, 27)
-    pageSub.BackgroundTransparency = 1
-    pageSub.Text = "Welcome to Project Sakura"
-    pageSub.TextColor3 = Color3.fromRGB(165, 150, 185)
-    pageSub.TextXAlignment = Enum.TextXAlignment.Left
-    pageSub.Font = Enum.Font.Gotham
-    pageSub.TextSize = 11
-    pageSub.ZIndex = 5
-    pageSub.Parent = contentArea
+    local pSub=Instance.new("TextLabel")
+    pSub.Size=UDim2.new(1,0,0,16); pSub.Position=UDim2.new(0,0,0,27); pSub.BackgroundTransparency=1
+    pSub.Text="Welcome to Project Sakura"; pSub.TextColor3=Color3.fromRGB(165,150,185)
+    pSub.TextXAlignment=Enum.TextXAlignment.Left; pSub.Font=Enum.Font.Gotham; pSub.TextSize=11
+    pSub.ZIndex=5; pSub.Parent=ca
 
-    local pagesHolder = Instance.new("Frame")
-    pagesHolder.Size = UDim2.new(1, 0, 1, -52)
-    pagesHolder.Position = UDim2.new(0, 0, 0, 52)
-    pagesHolder.BackgroundTransparency = 1
-    pagesHolder.ZIndex = 5
-    pagesHolder.Parent = contentArea
+    local holder=Instance.new("Frame")
+    holder.Size=UDim2.new(1,0,1,-52); holder.Position=UDim2.new(0,0,0,52)
+    holder.BackgroundTransparency=1; holder.ZIndex=5; holder.Parent=ca
 
-    local pages = {}
-    local tabs = {"Home", "Combat", "ESP", "AP", "Config"}
-    local tabIcons = { Home = "❀", Combat = "⚔", ESP = "◈", AP = "⚡", Config = "⚙" }
-    local subtitles = {
-        Home = "Welcome to Project Sakura",
-        Combat = "Precision parry, feint, dodge automation",
-        ESP = "Left HP bar + overhead Name/Lv/HP",
-        AP = "Auto-parry breaker and nuke tools",
-        Config = "Keybinds and system settings",
+    local pages={}
+    local tabs={"Home","Combat","ESP","AP","Config"}
+    local icons={Home="❀",Combat="⚔",ESP="◈",AP="⚡",Config="⚙"}
+    local subs={
+        Home="Welcome to Project Sakura",
+        Combat="Precision parry, feint, dodge automation",
+        ESP="Left HP bar + overhead Name/Lv/HP",
+        AP="Auto-parry breaker and nuke tools",
+        Config="Keybinds and system settings",
     }
-    local activeNav
 
-    for i, tabName in ipairs(tabs) do
-        local page = Instance.new("ScrollingFrame")
-        page.Name = tabName
-        page.Size = UDim2.new(1, 0, 1, 0)
-        page.BackgroundTransparency = 1
-        page.BorderSizePixel = 0
-        page.ScrollBarThickness = 3
-        page.ScrollBarImageColor3 = Config.AccentColor
-        page.ScrollBarImageTransparency = 0.25
-        page.CanvasSize = UDim2.new(0, 0, 0, 0)
-        page.AutomaticCanvasSize = Enum.AutomaticSize.Y
-        page.Visible = (i == 1)
-        page.ZIndex = 5
-        page.Parent = pagesHolder
-        pages[tabName] = page
-        local lay = Instance.new("UIListLayout")
-        lay.FillDirection = Enum.FillDirection.Vertical
-        lay.Padding = UDim.new(0, 10)
-        lay.SortOrder = Enum.SortOrder.LayoutOrder
-        lay.Parent = page
+    for i,tn in ipairs(tabs) do
+        local pg=Instance.new("ScrollingFrame")
+        pg.Name=tn; pg.Size=UDim2.new(1,0,1,0); pg.BackgroundTransparency=1; pg.BorderSizePixel=0
+        pg.ScrollBarThickness=3; pg.ScrollBarImageColor3=C.Acc; pg.ScrollBarImageTransparency=0.25
+        pg.CanvasSize=UDim2.new(0,0,0,0); pg.AutomaticCanvasSize=Enum.AutomaticSize.Y
+        pg.Visible=(i==1); pg.ZIndex=5; pg.Parent=holder; pages[tn]=pg
+        local pl=Instance.new("UIListLayout",pg)
+        pl.FillDirection=Enum.FillDirection.Vertical; pl.Padding=UDim.new(0,10); pl.SortOrder=Enum.SortOrder.LayoutOrder
 
-        local navBtn = Instance.new("TextButton")
-        navBtn.Size = UDim2.new(1, 0, 0, 40)
-        navBtn.BackgroundColor3 = (i == 1) and Color3.fromRGB(48, 28, 58) or Color3.fromRGB(30, 22, 42)
-        navBtn.BackgroundTransparency = (i == 1) and 0.15 or 0.4
-        navBtn.Text = ""
-        navBtn.AutoButtonColor = false
-        navBtn.LayoutOrder = i
-        navBtn.ZIndex = 6
-        navBtn.Parent = navHolder
-        addCorner(navBtn, 9)
+        local nb=Instance.new("TextButton")
+        nb.Size=UDim2.new(1,0,0,40); nb.BackgroundColor3=(i==1) and Color3.fromRGB(48,28,58) or Color3.fromRGB(30,22,42)
+        nb.BackgroundTransparency=(i==1) and 0.15 or 0.4; nb.Text=""; nb.AutoButtonColor=false
+        nb.LayoutOrder=i; nb.ZIndex=6; nb.Parent=nav; corner(nb,9)
 
-        local indicator = Instance.new("Frame")
-        indicator.Size = UDim2.new(0, 3, 0.6, 0)
-        indicator.Position = UDim2.new(0, 0, 0.2, 0)
-        indicator.BackgroundColor3 = Config.AccentColor
-        indicator.BorderSizePixel = 0
-        indicator.Visible = (i == 1)
-        indicator.ZIndex = 7
-        indicator.Parent = navBtn
-        addCorner(indicator, 2)
+        local ind=Instance.new("Frame")
+        ind.Size=UDim2.new(0,3,0.6,0); ind.Position=UDim2.new(0,0,0.2,0)
+        ind.BackgroundColor3=C.Acc; ind.BorderSizePixel=0; ind.Visible=(i==1); ind.ZIndex=7; ind.Parent=nb
+        corner(ind,2)
 
-        local icon = Instance.new("TextLabel")
-        icon.Size = UDim2.new(0, 24, 0, 24)
-        icon.Position = UDim2.new(0, 12, 0.5, -12)
-        icon.BackgroundTransparency = 1
-        icon.Text = tabIcons[tabName] or "•"
-        icon.TextColor3 = (i == 1) and Config.AccentColor or Color3.fromRGB(185, 170, 205)
-        icon.Font = Enum.Font.GothamBold
-        icon.TextSize = 15
-        icon.ZIndex = 7
-        icon.Parent = navBtn
+        local ic=Instance.new("TextLabel")
+        ic.Size=UDim2.new(0,24,0,24); ic.Position=UDim2.new(0,12,0.5,-12); ic.BackgroundTransparency=1
+        ic.Text=icons[tn] or "•"; ic.TextColor3=(i==1) and C.Acc or Color3.fromRGB(185,170,205)
+        ic.Font=Enum.Font.GothamBold; ic.TextSize=15; ic.ZIndex=7; ic.Parent=nb
 
-        local navText = Instance.new("TextLabel")
-        navText.Size = UDim2.new(1, -44, 1, 0)
-        navText.Position = UDim2.new(0, 38, 0, 0)
-        navText.BackgroundTransparency = 1
-        navText.Text = tabName
-        navText.TextColor3 = (i == 1) and Color3.fromRGB(255, 225, 235) or Color3.fromRGB(200, 185, 215)
-        navText.TextXAlignment = Enum.TextXAlignment.Left
-        navText.Font = (i == 1) and Enum.Font.GothamBold or Enum.Font.GothamMedium
-        navText.TextSize = 13
-        navText.ZIndex = 7
-        navText.Parent = navBtn
+        local tx=Instance.new("TextLabel")
+        tx.Size=UDim2.new(1,-44,1,0); tx.Position=UDim2.new(0,38,0,0); tx.BackgroundTransparency=1
+        tx.Text=tn; tx.TextColor3=(i==1) and Color3.fromRGB(255,225,235) or Color3.fromRGB(200,185,215)
+        tx.TextXAlignment=Enum.TextXAlignment.Left; tx.Font=(i==1) and Enum.Font.GothamBold or Enum.Font.GothamMedium
+        tx.TextSize=13; tx.ZIndex=7; tx.Parent=nb
 
-        if i == 1 then activeNav = navBtn end
-
-        navBtn.MouseButton1Click:Connect(function()
-            for name, p in pairs(pages) do p.Visible = (name == tabName) end
-            pageTitle.Text = tabName
-            pageSub.Text = subtitles[tabName] or ""
-            for _, btn in ipairs(navHolder:GetChildren()) do
-                if btn:IsA("TextButton") then
-                    btn.BackgroundColor3 = Color3.fromRGB(30, 22, 42)
-                    btn.BackgroundTransparency = 0.4
-                    local ind = btn:FindFirstChildOfClass("Frame")
-                    if ind then ind.Visible = false end
-                    local ic = btn:FindFirstChild("Icon")
-                    local tx = btn:FindFirstChild("Txt")
+        nb.MouseButton1Click:Connect(function()
+            for nm,p in pairs(pages) do p.Visible=(nm==tn) end
+            pTitle.Text=tn; pSub.Text=subs[tn] or ""
+            for _,b in ipairs(nav:GetChildren()) do
+                if b:IsA("TextButton") then
+                    b.BackgroundColor3=Color3.fromRGB(30,22,42); b.BackgroundTransparency=0.4
+                    for _,ch in ipairs(b:GetChildren()) do
+                        if ch:IsA("Frame") then ch.Visible=false
+                        elseif ch:IsA("TextLabel") then
+                            if ch.TextSize==15 then ch.TextColor3=Color3.fromRGB(185,170,205)
+                            else ch.TextColor3=Color3.fromRGB(200,185,215); ch.Font=Enum.Font.GothamMedium end
+                        end
+                    end
                 end
             end
-            activeNav = navBtn
-            navBtn.BackgroundColor3 = Color3.fromRGB(48, 28, 58)
-            navBtn.BackgroundTransparency = 0.15
-            indicator.Visible = true
-            icon.TextColor3 = Config.AccentColor
-            navText.TextColor3 = Color3.fromRGB(255, 225, 235)
-            navText.Font = Enum.Font.GothamBold
+            nb.BackgroundColor3=Color3.fromRGB(48,28,58); nb.BackgroundTransparency=0.15
+            ind.Visible=true; ic.TextColor3=C.Acc; tx.TextColor3=Color3.fromRGB(255,225,235); tx.Font=Enum.Font.GothamBold
         end)
     end
 
-    local function makeCard(page, title)
-        local card = Instance.new("Frame")
-        card.Size = UDim2.new(1, -10, 0, 0)
-        card.AutomaticSize = Enum.AutomaticSize.Y
-        card.BackgroundColor3 = Color3.fromRGB(22, 15, 30)
-        card.BackgroundTransparency = 0.18
-        card.BorderSizePixel = 0
-        card.ZIndex = 5
-        card.Parent = page
-        addCorner(card, 12)
-        addStroke(card, Config.AccentColor, 0.86, 1)
-        local pad = Instance.new("UIPadding")
-        pad.PaddingTop = UDim.new(0, 10)
-        pad.PaddingBottom = UDim.new(0, 12)
-        pad.PaddingLeft = UDim.new(0, 14)
-        pad.PaddingRight = UDim.new(0, 14)
-        pad.Parent = card
-        local lay = Instance.new("UIListLayout")
-        lay.FillDirection = Enum.FillDirection.Vertical
-        lay.Padding = UDim.new(0, 8)
-        lay.SortOrder = Enum.SortOrder.LayoutOrder
-        lay.Parent = card
-        local tl = Instance.new("TextLabel")
-        tl.Size = UDim2.new(1, 0, 0, 16)
-        tl.BackgroundTransparency = 1
-        tl.Text = string.upper(title or "")
-        tl.TextColor3 = Config.AccentColor
-        tl.Font = Enum.Font.GothamBold
-        tl.TextSize = 10
-        tl.TextXAlignment = Enum.TextXAlignment.Left
-        tl.LayoutOrder = 1
-        tl.Parent = card
-        card:SetAttribute("RowOrder", 1)
-        return card
+    local function card(pg,title)
+        local f=Instance.new("Frame")
+        f.Size=UDim2.new(1,-10,0,0); f.AutomaticSize=Enum.AutomaticSize.Y
+        f.BackgroundColor3=Color3.fromRGB(22,15,30); f.BackgroundTransparency=0.18
+        f.BorderSizePixel=0; f.ZIndex=5; f.Parent=pg; corner(f,12); stroke(f,C.Acc,0.86,1)
+        local pad=Instance.new("UIPadding",f)
+        pad.PaddingTop=UDim.new(0,10); pad.PaddingBottom=UDim.new(0,12)
+        pad.PaddingLeft=UDim.new(0,14); pad.PaddingRight=UDim.new(0,14)
+        local lay=Instance.new("UIListLayout",f)
+        lay.FillDirection=Enum.FillDirection.Vertical; lay.Padding=UDim.new(0,8); lay.SortOrder=Enum.SortOrder.LayoutOrder
+        local tl=Instance.new("TextLabel",f)
+        tl.Size=UDim2.new(1,0,0,16); tl.BackgroundTransparency=1
+        tl.Text=string.upper(title or ""); tl.TextColor3=C.Acc
+        tl.Font=Enum.Font.GothamBold; tl.TextSize=10; tl.TextXAlignment=Enum.TextXAlignment.Left; tl.LayoutOrder=1
+        f:SetAttribute("RO",1)
+        return f
     end
-
-    local function addRow(card, row)
-        local ord = (card:GetAttribute("RowOrder") or 1) + 1
-        card:SetAttribute("RowOrder", ord)
-        row.LayoutOrder = ord
-        row.Parent = card
+    local function addRow(f,row)
+        local o=(f:GetAttribute("RO") or 1)+1; f:SetAttribute("RO",o); row.LayoutOrder=o; row.Parent=f
     end
-
-    local function makeToggle(card, label, key)
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 32)
-        row.BackgroundTransparency = 1
-        addRow(card, row)
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, -60, 1, 0)
-        lbl.BackgroundTransparency = 1
-        lbl.Text = label
-        lbl.TextColor3 = Color3.fromRGB(232, 225, 240)
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.Font = Enum.Font.Gotham
-        lbl.TextSize = 13
-        lbl.Parent = row
-        local toggle = Instance.new("TextButton")
-        toggle.Size = UDim2.new(0, 44, 0, 22)
-        toggle.Position = UDim2.new(1, -44, 0.5, -11)
-        toggle.BackgroundColor3 = Config[key] and Config.AccentColor or Color3.fromRGB(52, 42, 68)
-        toggle.Text = ""
-        toggle.AutoButtonColor = false
-        toggle.Parent = row
-        addCorner(toggle, 99)
-        local knob = Instance.new("Frame")
-        knob.Size = UDim2.new(0, 16, 0, 16)
-        knob.Position = Config[key] and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
-        knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-        knob.BorderSizePixel = 0
-        knob.Parent = toggle
-        addCorner(knob, 99)
-        local function refresh()
-            toggle.BackgroundColor3 = Config[key] and Config.AccentColor or Color3.fromRGB(52, 42, 68)
-            knob.Position = Config[key] and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
+    local function addToggle(f,label,key)
+        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,32); r.BackgroundTransparency=1; addRow(f,r)
+        local l=Instance.new("TextLabel",r); l.Size=UDim2.new(1,-60,1,0); l.BackgroundTransparency=1
+        l.Text=label; l.TextColor3=Color3.fromRGB(232,225,240); l.TextXAlignment=Enum.TextXAlignment.Left
+        l.Font=Enum.Font.Gotham; l.TextSize=13
+        local b=Instance.new("TextButton",r); b.Size=UDim2.new(0,44,0,22); b.Position=UDim2.new(1,-44,0.5,-11)
+        b.BackgroundColor3=C[key] and C.Acc or Color3.fromRGB(52,42,68); b.Text=""; b.AutoButtonColor=false
+        corner(b,99)
+        local k=Instance.new("Frame",b); k.Size=UDim2.new(0,16,0,16)
+        k.Position=C[key] and UDim2.new(1,-19,0.5,-8) or UDim2.new(0,3,0.5,-8)
+        k.BackgroundColor3=Color3.new(1,1,1); k.BorderSizePixel=0; corner(k,99)
+        local function rf()
+            b.BackgroundColor3=C[key] and C.Acc or Color3.fromRGB(52,42,68)
+            k.Position=C[key] and UDim2.new(1,-19,0.5,-8) or UDim2.new(0,3,0.5,-8)
         end
-        table.insert(uiRefreshers, refresh)
-        toggle.MouseButton1Click:Connect(function()
-            Config[key] = not Config[key]
-            refresh()
-            saveConfig()
-        end)
+        table.insert(refs,rf)
+        b.MouseButton1Click:Connect(function() C[key]=not C[key]; rf(); saveCfg() end)
     end
-
-    local function makeSlider(card, label, key, minV, maxV, step, fmt)
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 48)
-        row.BackgroundTransparency = 1
-        addRow(card, row)
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(0.6, 0, 0, 18)
-        lbl.BackgroundTransparency = 1
-        lbl.Text = label
-        lbl.TextColor3 = Color3.fromRGB(232, 225, 240)
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.Font = Enum.Font.Gotham
-        lbl.TextSize = 12
-        lbl.Parent = row
-        local valLabel = Instance.new("TextLabel")
-        valLabel.Size = UDim2.new(0, 64, 0, 20)
-        valLabel.Position = UDim2.new(1, -64, 0, -1)
-        valLabel.BackgroundColor3 = Color3.fromRGB(36, 24, 48)
-        valLabel.Text = (fmt or tostring)(Config[key])
-        valLabel.TextColor3 = Config.AccentColor
-        valLabel.Font = Enum.Font.GothamMedium
-        valLabel.TextSize = 11
-        valLabel.Parent = row
-        addCorner(valLabel, 6)
-        local track = Instance.new("Frame")
-        track.Size = UDim2.new(1, 0, 0, 5)
-        track.Position = UDim2.new(0, 0, 0, 30)
-        track.BackgroundColor3 = Color3.fromRGB(52, 42, 68)
-        track.BorderSizePixel = 0
-        track.Parent = row
-        addCorner(track, 99)
-        local fill = Instance.new("Frame")
-        local pct = (Config[key] - minV) / (maxV - minV)
-        fill.Size = UDim2.new(math.clamp(pct, 0, 1), 0, 1, 0)
-        fill.BackgroundColor3 = Config.AccentColor
-        fill.BorderSizePixel = 0
-        fill.Parent = track
-        addCorner(fill, 99)
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(1, 0, 0, 34)
-        btn.Position = UDim2.new(0, 0, 0, 14)
-        btn.BackgroundTransparency = 1
-        btn.Text = ""
-        btn.ZIndex = 6
-        btn.Parent = row
-        local function refresh()
-            local rel = math.clamp((Config[key] - minV) / (maxV - minV), 0, 1)
-            fill.Size = UDim2.new(rel, 0, 1, 0)
-            valLabel.Text = (fmt or tostring)(Config[key])
+    local function addSlider(f,label,key,mn,mx,st,fmt)
+        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,48); r.BackgroundTransparency=1; addRow(f,r)
+        local l=Instance.new("TextLabel",r); l.Size=UDim2.new(0.6,0,0,18); l.BackgroundTransparency=1
+        l.Text=label; l.TextColor3=Color3.fromRGB(232,225,240); l.TextXAlignment=Enum.TextXAlignment.Left
+        l.Font=Enum.Font.Gotham; l.TextSize=12
+        local v=Instance.new("TextLabel",r); v.Size=UDim2.new(0,64,0,20); v.Position=UDim2.new(1,-64,0,-1)
+        v.BackgroundColor3=Color3.fromRGB(36,24,48); v.Text=(fmt or tostring)(C[key]); v.TextColor3=C.Acc
+        v.Font=Enum.Font.GothamMedium; v.TextSize=11; corner(v,6)
+        local tr=Instance.new("Frame",r); tr.Size=UDim2.new(1,0,0,5); tr.Position=UDim2.new(0,0,0,30)
+        tr.BackgroundColor3=Color3.fromRGB(52,42,68); tr.BorderSizePixel=0; corner(tr,99)
+        local fl=Instance.new("Frame",tr); local pct=(C[key]-mn)/(mx-mn)
+        fl.Size=UDim2.new(math.clamp(pct,0,1),0,1,0); fl.BackgroundColor3=C.Acc; fl.BorderSizePixel=0; corner(fl,99)
+        local b=Instance.new("TextButton",r); b.Size=UDim2.new(1,0,0,34); b.Position=UDim2.new(0,0,0,14)
+        b.BackgroundTransparency=1; b.Text=""; b.ZIndex=6
+        local function rf()
+            local rel=math.clamp((C[key]-mn)/(mx-mn),0,1)
+            fl.Size=UDim2.new(rel,0,1,0); v.Text=(fmt or tostring)(C[key])
         end
-        table.insert(uiRefreshers, refresh)
-        local drag = false
+        table.insert(refs,rf)
+        local dr=false
         local function upd(x)
-            local rel = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
-            local val = minV + (maxV - minV) * rel
-            if step then val = math.floor(val / step + 0.5) * step end
-            Config[key] = val
-            refresh()
+            local rel=math.clamp((x-tr.AbsolutePosition.X)/tr.AbsoluteSize.X,0,1)
+            local val=mn+(mx-mn)*rel
+            if st then val=math.floor(val/st+0.5)*st end
+            C[key]=val; rf()
         end
-        btn.InputBegan:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-                drag = true
-                upd(input.Position.X)
+        b.InputBegan:Connect(function(inp)
+            if inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.Touch then
+                dr=true; upd(inp.Position.X)
             end
         end)
-        UserInputService.InputChanged:Connect(function(input)
-            if drag and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-                upd(input.Position.X)
-            end
+        UIS.InputChanged:Connect(function(inp)
+            if dr and (inp.UserInputType==Enum.UserInputType.MouseMovement or inp.UserInputType==Enum.UserInputType.Touch) then upd(inp.Position.X) end
         end)
-        UserInputService.InputEnded:Connect(function(input)
-            if drag and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-                drag = false
-                saveConfig()
-            end
+        UIS.InputEnded:Connect(function(inp)
+            if dr and (inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.Touch) then dr=false; saveCfg() end
         end)
     end
-
-    local function makeKeybind(card, label, key)
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 32)
-        row.BackgroundTransparency = 1
-        addRow(card, row)
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, -140, 1, 0)
-        lbl.BackgroundTransparency = 1
-        lbl.Text = label
-        lbl.TextColor3 = Color3.fromRGB(232, 225, 240)
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.Font = Enum.Font.Gotham
-        lbl.TextSize = 13
-        lbl.Parent = row
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(0, 130, 0, 24)
-        btn.Position = UDim2.new(1, -130, 0.5, -12)
-        btn.BackgroundColor3 = Color3.fromRGB(36, 24, 48)
-        btn.Text = Config[key].Name
-        btn.TextColor3 = Config.AccentColor
-        btn.Font = Enum.Font.GothamMedium
-        btn.TextSize = 12
-        btn.AutoButtonColor = false
-        btn.Parent = row
-        addCorner(btn, 6)
-        addStroke(btn, Config.AccentColor, 0.7, 1)
-        table.insert(uiRefreshers, function() btn.Text = Config[key].Name end)
-        btn.MouseButton1Click:Connect(function()
-            btn.Text = "..."
-            local conn
-            conn = UserInputService.InputBegan:Connect(function(input, gp)
+    local function addKeybind(f,label,key)
+        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,32); r.BackgroundTransparency=1; addRow(f,r)
+        local l=Instance.new("TextLabel",r); l.Size=UDim2.new(1,-140,1,0); l.BackgroundTransparency=1
+        l.Text=label; l.TextColor3=Color3.fromRGB(232,225,240); l.TextXAlignment=Enum.TextXAlignment.Left
+        l.Font=Enum.Font.Gotham; l.TextSize=13
+        local b=Instance.new("TextButton",r); b.Size=UDim2.new(0,130,0,24); b.Position=UDim2.new(1,-130,0.5,-12)
+        b.BackgroundColor3=Color3.fromRGB(36,24,48); b.Text=C[key].Name; b.TextColor3=C.Acc
+        b.Font=Enum.Font.GothamMedium; b.TextSize=12; b.AutoButtonColor=false; corner(b,6); stroke(b,C.Acc,0.7,1)
+        b.MouseButton1Click:Connect(function()
+            b.Text="..."
+            local cn; cn=UIS.InputBegan:Connect(function(inp,gp)
                 if gp then return end
-                if input.UserInputType == Enum.UserInputType.Keyboard then
-                    Config[key] = input.KeyCode
-                    btn.Text = input.KeyCode.Name
-                    conn:Disconnect()
-                    saveConfig()
+                if inp.UserInputType==Enum.UserInputType.Keyboard then
+                    C[key]=inp.KeyCode; b.Text=inp.KeyCode.Name; cn:Disconnect(); saveCfg()
                 end
             end)
         end)
     end
-
-    local function makeMouseBind(card, label, key)
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 32)
-        row.BackgroundTransparency = 1
-        addRow(card, row)
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, -140, 1, 0)
-        lbl.BackgroundTransparency = 1
-        lbl.Text = label
-        lbl.TextColor3 = Color3.fromRGB(232, 225, 240)
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.Font = Enum.Font.Gotham
-        lbl.TextSize = 13
-        lbl.Parent = row
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(0, 130, 0, 24)
-        btn.Position = UDim2.new(1, -130, 0.5, -12)
-        btn.BackgroundColor3 = Color3.fromRGB(36, 24, 48)
-        btn.Text = Config[key].Name
-        btn.TextColor3 = Config.AccentColor
-        btn.Font = Enum.Font.GothamMedium
-        btn.TextSize = 12
-        btn.AutoButtonColor = false
-        btn.Parent = row
-        addCorner(btn, 6)
-        addStroke(btn, Config.AccentColor, 0.7, 1)
-        table.insert(uiRefreshers, function() btn.Text = Config[key].Name end)
-        btn.MouseButton1Click:Connect(function()
-            btn.Text = "..."
-            local conn
-            conn = UserInputService.InputBegan:Connect(function(input, gp)
+    local function addMouse(f,label,key)
+        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,32); r.BackgroundTransparency=1; addRow(f,r)
+        local l=Instance.new("TextLabel",r); l.Size=UDim2.new(1,-140,1,0); l.BackgroundTransparency=1
+        l.Text=label; l.TextColor3=Color3.fromRGB(232,225,240); l.TextXAlignment=Enum.TextXAlignment.Left
+        l.Font=Enum.Font.Gotham; l.TextSize=13
+        local b=Instance.new("TextButton",r); b.Size=UDim2.new(0,130,0,24); b.Position=UDim2.new(1,-130,0.5,-12)
+        b.BackgroundColor3=Color3.fromRGB(36,24,48); b.Text=C[key].Name; b.TextColor3=C.Acc
+        b.Font=Enum.Font.GothamMedium; b.TextSize=12; b.AutoButtonColor=false; corner(b,6); stroke(b,C.Acc,0.7,1)
+        b.MouseButton1Click:Connect(function()
+            b.Text="..."
+            local cn; cn=UIS.InputBegan:Connect(function(inp,gp)
                 if gp then return end
-                if input.UserInputType == Enum.UserInputType.MouseButton1
-                    or input.UserInputType == Enum.UserInputType.MouseButton2
-                    or input.UserInputType == Enum.UserInputType.MouseButton3 then
-                    Config[key] = input.UserInputType
-                    btn.Text = input.UserInputType.Name
-                    conn:Disconnect()
-                    saveConfig()
+                if inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.MouseButton2 or inp.UserInputType==Enum.UserInputType.MouseButton3 then
+                    C[key]=inp.UserInputType; b.Text=inp.UserInputType.Name; cn:Disconnect(); saveCfg()
                 end
             end)
         end)
     end
-
-    local function makeCycle(card, label, key, options)
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 32)
-        row.BackgroundTransparency = 1
-        addRow(card, row)
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, -140, 1, 0)
-        lbl.BackgroundTransparency = 1
-        lbl.Text = label
-        lbl.TextColor3 = Color3.fromRGB(232, 225, 240)
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.Font = Enum.Font.Gotham
-        lbl.TextSize = 13
-        lbl.Parent = row
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(0, 130, 0, 24)
-        btn.Position = UDim2.new(1, -130, 0.5, -12)
-        btn.BackgroundColor3 = Color3.fromRGB(36, 24, 48)
-        btn.Text = tostring(Config[key])
-        btn.TextColor3 = Config.AccentColor
-        btn.Font = Enum.Font.GothamMedium
-        btn.TextSize = 12
-        btn.AutoButtonColor = false
-        btn.Parent = row
-        addCorner(btn, 6)
-        addStroke(btn, Config.AccentColor, 0.7, 1)
-        table.insert(uiRefreshers, function() btn.Text = tostring(Config[key]) end)
-        btn.MouseButton1Click:Connect(function()
-            local idx = table.find(options, Config[key]) or 0
-            idx = (idx % #options) + 1
-            Config[key] = options[idx]
-            btn.Text = tostring(Config[key])
-            saveConfig()
+    local function addCycle(f,label,key,opts)
+        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,32); r.BackgroundTransparency=1; addRow(f,r)
+        local l=Instance.new("TextLabel",r); l.Size=UDim2.new(1,-140,1,0); l.BackgroundTransparency=1
+        l.Text=label; l.TextColor3=Color3.fromRGB(232,225,240); l.TextXAlignment=Enum.TextXAlignment.Left
+        l.Font=Enum.Font.Gotham; l.TextSize=13
+        local b=Instance.new("TextButton",r); b.Size=UDim2.new(0,130,0,24); b.Position=UDim2.new(1,-130,0.5,-12)
+        b.BackgroundColor3=Color3.fromRGB(36,24,48); b.Text=tostring(C[key]); b.TextColor3=C.Acc
+        b.Font=Enum.Font.GothamMedium; b.TextSize=12; b.AutoButtonColor=false; corner(b,6); stroke(b,C.Acc,0.7,1)
+        b.MouseButton1Click:Connect(function()
+            local idx=table.find(opts,C[key]) or 0; idx=(idx%#opts)+1
+            C[key]=opts[idx]; b.Text=tostring(C[key]); saveCfg()
         end)
     end
 
     -- HOME
-    local homeCard = makeCard(pages["Home"], "Project Sakura")
-    local hTitle = Instance.new("TextLabel")
-    hTitle.Size = UDim2.new(1, 0, 0, 30)
-    hTitle.BackgroundTransparency = 1
-    hTitle.Text = "PROJECT SAKURA — 桜"
-    hTitle.TextColor3 = Color3.fromRGB(255, 220, 235)
-    hTitle.TextXAlignment = Enum.TextXAlignment.Left
-    hTitle.Font = Enum.Font.GothamBold
-    hTitle.TextSize = 20
-    addRow(homeCard, hTitle)
+    local hc=card(pages["Home"],"Project Sakura")
+    local ht=Instance.new("TextLabel",hc)
+    ht.Size=UDim2.new(1,0,0,30); ht.BackgroundTransparency=1; ht.Text="PROJECT SAKURA — 桜"
+    ht.TextColor3=Color3.fromRGB(255,220,235); ht.TextXAlignment=Enum.TextXAlignment.Left
+    ht.Font=Enum.Font.GothamBold; ht.TextSize=20; addRow(hc,ht)
+    local hd=Instance.new("TextLabel",hc)
+    hd.Size=UDim2.new(1,0,0,42); hd.BackgroundTransparency=1
+    hd.Text="Multi-game automation suite. Precision auto-parry, auto-feint (RMB), auto-dodge (Q), ESP with vertical HP bars, and fake-animation AP Breaker / Nuke."
+    hd.TextColor3=Color3.fromRGB(200,190,215); hd.TextXAlignment=Enum.TextXAlignment.Left
+    hd.TextYAlignment=Enum.TextYAlignment.Top; hd.TextWrapped=true; hd.Font=Enum.Font.Gotham
+    hd.TextSize=12; addRow(hc,hd)
 
-    local hDesc = Instance.new("TextLabel")
-    hDesc.Size = UDim2.new(1, 0, 0, 42)
-    hDesc.BackgroundTransparency = 1
-    hDesc.Text = "Multi-game automation suite. Precision auto-parry, auto-feint (RMB), auto-dodge (Q), ESP with vertical HP bars, and fake-animation AP Breaker / Nuke."
-    hDesc.TextColor3 = Color3.fromRGB(200, 190, 215)
-    hDesc.TextXAlignment = Enum.TextXAlignment.Left
-    hDesc.TextYAlignment = Enum.TextYAlignment.Top
-    hDesc.TextWrapped = true
-    hDesc.Font = Enum.Font.Gotham
-    hDesc.TextSize = 12
-    addRow(homeCard, hDesc)
-
-    local gamesCard = makeCard(pages["Home"], "Supported Games")
-    for _, g in ipairs(SUPPORTED_GAMES) do
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 24)
-        row.BackgroundTransparency = 1
-        addRow(gamesCard, row)
-        local n = Instance.new("TextLabel")
-        n.Size = UDim2.new(0.6, 0, 1, 0)
-        n.BackgroundTransparency = 1
-        n.Text = "•  " .. g.name
-        n.TextColor3 = Color3.fromRGB(235, 225, 245)
-        n.TextXAlignment = Enum.TextXAlignment.Left
-        n.Font = Enum.Font.GothamMedium
-        n.TextSize = 12
-        n.Parent = row
-        local s = Instance.new("TextLabel")
-        s.Size = UDim2.new(0.4, 0, 1, 0)
-        s.Position = UDim2.new(0.6, 0, 0, 0)
-        s.BackgroundTransparency = 1
-        s.Text = g.status
-        s.TextColor3 = Config.AccentSecondary
-        s.TextXAlignment = Enum.TextXAlignment.Right
-        s.Font = Enum.Font.Gotham
-        s.TextSize = 11
-        s.Parent = row
+    local gc=card(pages["Home"],"Supported Games")
+    for _,g in ipairs(GAMES) do
+        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,24); r.BackgroundTransparency=1; addRow(gc,r)
+        local n=Instance.new("TextLabel",r); n.Size=UDim2.new(0.6,0,1,0); n.BackgroundTransparency=1
+        n.Text="•  "..g[1]; n.TextColor3=Color3.fromRGB(235,225,245); n.TextXAlignment=Enum.TextXAlignment.Left
+        n.Font=Enum.Font.GothamMedium; n.TextSize=12
+        local s=Instance.new("TextLabel",r); s.Size=UDim2.new(0.4,0,1,0); s.Position=UDim2.new(0.6,0,0,0)
+        s.BackgroundTransparency=1; s.Text=g[2]; s.TextColor3=C.Acc2; s.TextXAlignment=Enum.TextXAlignment.Right
+        s.Font=Enum.Font.Gotham; s.TextSize=11
     end
-    local moreLbl = Instance.new("TextLabel")
-    moreLbl.Size = UDim2.new(1, 0, 0, 18)
-    moreLbl.BackgroundTransparency = 1
-    moreLbl.Text = "More games coming in future updates."
-    moreLbl.TextColor3 = Color3.fromRGB(150, 140, 170)
-    moreLbl.TextXAlignment = Enum.TextXAlignment.Left
-    moreLbl.Font = Enum.Font.Gotham
-    moreLbl.TextSize = 11
-    addRow(gamesCard, moreLbl)
+    local ml=Instance.new("TextLabel",gc)
+    ml.Size=UDim2.new(1,0,0,18); ml.BackgroundTransparency=1; ml.Text="More games coming in future updates."
+    ml.TextColor3=Color3.fromRGB(150,140,170); ml.TextXAlignment=Enum.TextXAlignment.Left
+    ml.Font=Enum.Font.Gotham; ml.TextSize=11; addRow(gc,ml)
 
-    local patchCard = makeCard(pages["Home"], "Patch Notes")
-    for _, note in ipairs(PATCH_NOTES) do
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 20)
-        row.BackgroundTransparency = 1
-        addRow(patchCard, row)
-        local l = Instance.new("TextLabel")
-        l.Size = UDim2.new(1, 0, 1, 0)
-        l.BackgroundTransparency = 1
-        l.Text = "•  " .. note
-        l.TextColor3 = Color3.fromRGB(220, 210, 235)
-        l.TextXAlignment = Enum.TextXAlignment.Left
-        l.Font = Enum.Font.Gotham
-        l.TextSize = 11
-        l.Parent = row
+    local pc=card(pages["Home"],"Patch Notes")
+    for _,nt in ipairs(NOTES) do
+        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,20); r.BackgroundTransparency=1; addRow(pc,r)
+        local l=Instance.new("TextLabel",r); l.Size=UDim2.new(1,0,1,0); l.BackgroundTransparency=1
+        l.Text="•  "..nt; l.TextColor3=Color3.fromRGB(220,210,235); l.TextXAlignment=Enum.TextXAlignment.Left
+        l.Font=Enum.Font.Gotham; l.TextSize=11
     end
 
     -- COMBAT
-    local parryCard = makeCard(pages["Combat"], "Auto Parry (hit-timed)")
-    makeToggle(parryCard, "Auto Parry (players + mobs)", "ParryEnabled")
-    makeToggle(parryCard, "Aggressive Parry Spam", "ParryAggressive")
-    makeSlider(parryCard, "Parry Distance", "ParryDistance", 5, 60, 1, function(v) return string.format("%.0f", v) end)
-    makeSlider(parryCard, "Hit Ratio", "ParryHitRatio", 0.4, 1.0, 0.01, function(v) return string.format("%.2f", v) end)
-    makeSlider(parryCard, "Lead Time", "ParryLeadTime", 0.0, 0.25, 0.005, function(v) return string.format("%.3fs", v) end)
-    makeSlider(parryCard, "Tap Time", "ParryTapTime", 0.02, 0.12, 0.005, function(v) return string.format("%.3fs", v) end)
-    makeSlider(parryCard, "Fallback Windup", "ParryFallbackWindup", 0.1, 1.0, 0.02, function(v) return string.format("%.2fs", v) end)
-    makeSlider(parryCard, "Debounce", "ParryDebounce", 0.02, 0.2, 0.005, function(v) return string.format("%.3fs", v) end)
+    local cc=card(pages["Combat"],"Auto Parry (hit-timed)")
+    addToggle(cc,"Auto Parry (players + mobs)","ParryEnabled")
+    addToggle(cc,"Aggressive Parry Spam","ParryAggressive")
+    addSlider(cc,"Parry Distance","ParryDistance",5,60,1,function(v) return string.format("%.0f",v) end)
+    addSlider(cc,"Hit Ratio","ParryHitRatio",0.4,1.0,0.01,function(v) return string.format("%.2f",v) end)
+    addSlider(cc,"Lead Time","ParryLeadTime",0,0.25,0.005,function(v) return string.format("%.3fs",v) end)
+    addSlider(cc,"Tap Time","ParryTapTime",0.02,0.12,0.005,function(v) return string.format("%.3fs",v) end)
 
-    local faintCard = makeCard(pages["Combat"], "Auto Feint")
-    makeToggle(faintCard, "Auto Feint -> Parry", "FaintEnabled")
-    makeSlider(faintCard, "Feint Delay", "FaintDelay", 0.02, 0.5, 0.01, function(v) return string.format("%.2fs", v) end)
+    local fc=card(pages["Combat"],"Auto Feint")
+    addToggle(fc,"Auto Feint -> Parry","FaintEnabled")
+    addSlider(fc,"Feint Delay","FaintDelay",0.02,0.5,0.01,function(v) return string.format("%.2fs",v) end)
 
-    local dodgeCard = makeCard(pages["Combat"], "Auto Dodge")
-    makeToggle(dodgeCard, "Auto Dodge", "DodgeEnabled")
-    makeSlider(dodgeCard, "Dodge Threshold", "DodgeThreshold", 0.05, 1, 0.01, function(v) return string.format("%.2fs", v) end)
-    makeSlider(dodgeCard, "Dodge Cooldown", "DodgeCooldown", 0.1, 2, 0.05, function(v) return string.format("%.2fs", v) end)
-    makeSlider(dodgeCard, "Dodge Attack Speed", "DodgeAttackSpeed", 10, 100, 5, function(v) return string.format("%.0f", v) end)
-    makeToggle(dodgeCard, "Auto Dodge Cancel", "DodgeCancelEnabled")
-    makeSlider(dodgeCard, "Dodge Cancel Window", "DodgeCancelWindow", 0.02, 0.5, 0.01, function(v) return string.format("%.2fs", v) end)
+    local dc=card(pages["Combat"],"Auto Dodge")
+    addToggle(dc,"Auto Dodge","DodgeEnabled")
+    addSlider(dc,"Dodge Threshold","DodgeThreshold",0.05,1,0.01,function(v) return string.format("%.2fs",v) end)
+    addSlider(dc,"Dodge Cooldown","DodgeCooldown",0.1,2,0.05,function(v) return string.format("%.2fs",v) end)
+    addToggle(dc,"Auto Dodge Cancel","DodgeCancelEnabled")
+    addSlider(dc,"Dodge Cancel Window","DodgeCancelWindow",0.02,0.5,0.01,function(v) return string.format("%.2fs",v) end)
 
     -- ESP
-    local espCard = makeCard(pages["ESP"], "ESP")
-    makeToggle(espCard, "ESP Enabled", "ESPEnabled")
-    makeToggle(espCard, "Show Name", "ESPShowName")
-    makeToggle(espCard, "Show Level", "ESPShowLevel")
-    makeToggle(espCard, "Show HP Numbers", "ESPShowHealth")
-    makeToggle(espCard, "Show Distance", "ESPShowDistance")
-    makeSlider(espCard, "ESP Max Distance", "ESPMaxDistance", 50, 1000, 10, function(v) return string.format("%.0fm", v) end)
+    local ec=card(pages["ESP"],"ESP")
+    addToggle(ec,"ESP Enabled","ESPEnabled")
+    addToggle(ec,"Show Name","ESPShowName")
+    addToggle(ec,"Show Level","ESPShowLvl")
+    addToggle(ec,"Show HP Numbers","ESPShowHP")
+    addToggle(ec,"Show Distance","ESPShowDist")
+    addSlider(ec,"ESP Max Distance","ESPMaxDistance",50,1000,10,function(v) return string.format("%.0fm",v) end)
 
     -- AP
-    local apCard = makeCard(pages["AP"], "Auto-Parry Breaker")
-    makeCycle(apCard, "AP Mode", "APMode", {"Anim", "Key", "Hybrid"})
-    makeToggle(apCard, "AP Breaker", "APBreakerEnabled")
-    makeSlider(apCard, "Breaker Interval", "APBreakerInterval", 0.02, 0.5, 0.01, function(v) return string.format("%.2fs", v) end)
-    makeToggle(apCard, "AP Nuke (Burst)", "APNukeEnabled")
-    makeSlider(apCard, "Nuke Burst", "APNukeBurst", 1, 20, 1, function(v) return string.format("%.0f", v) end)
-    makeSlider(apCard, "Nuke Interval", "APNukeInterval", 0.01, 0.2, 0.005, function(v) return string.format("%.3fs", v) end)
-    makeSlider(apCard, "Nuke Cycle", "APNukeCycle", 0.2, 3, 0.05, function(v) return string.format("%.2fs", v) end)
-    makeSlider(apCard, "AP Distance", "APDistance", 5, 80, 1, function(v) return string.format("%.0f", v) end)
-    makeSlider(apCard, "Fake Anim Weight", "FakeAnimWeight", 0, 0.5, 0.01, function(v) return string.format("%.2f", v) end)
-    makeSlider(apCard, "Fake Anim Min Hold", "FakeAnimMinHold", 0.1, 1, 0.05, function(v) return string.format("%.2fs", v) end)
-    makeSlider(apCard, "Fake Anim Max Hold", "FakeAnimMaxHold", 0.3, 3, 0.1, function(v) return string.format("%.2fs", v) end)
-    makeToggle(apCard, "Anti Self-Parry Guard", "AntiSelfParryGuard")
+    local ac=card(pages["AP"],"Auto-Parry Breaker")
+    addCycle(ac,"AP Mode","APMode",{"Anim","Key","Hybrid"})
+    addToggle(ac,"AP Breaker","APBreakerEnabled")
+    addSlider(ac,"Breaker Interval","APBreakerInterval",0.02,0.5,0.01,function(v) return string.format("%.2fs",v) end)
+    addToggle(ac,"AP Nuke (Burst)","APNukeEnabled")
+    addSlider(ac,"Nuke Burst","APNukeBurst",1,20,1,function(v) return string.format("%.0f",v) end)
+    addSlider(ac,"Nuke Interval","APNukeInterval",0.01,0.2,0.005,function(v) return string.format("%.3fs",v) end)
+    addSlider(ac,"Nuke Cycle","APNukeCycle",0.2,3,0.05,function(v) return string.format("%.2fs",v) end)
+    addSlider(ac,"AP Distance","APDistance",5,80,1,function(v) return string.format("%.0f",v) end)
+    addToggle(ac,"Anti Self-Parry Guard","AntiSelfGuard")
 
     -- CONFIG
-    local keyCard = makeCard(pages["Config"], "Keybinds")
-    makeKeybind(keyCard, "Parry Key (F)", "ParryKey")
-    makeMouseBind(keyCard, "Feint Button (RMB)", "FaintButton")
-    makeKeybind(keyCard, "Dodge Key (Q)", "DodgeKey")
-    makeKeybind(keyCard, "Dodge Cancel Key", "DodgeCancelKey")
-    makeKeybind(keyCard, "AP Breaker Key", "APBreakerKey")
+    local kc=card(pages["Config"],"Keybinds")
+    addKeybind(kc,"Parry Key (F)","ParryKey")
+    addMouse(kc,"Feint Button (RMB)","FaintBtn")
+    addKeybind(kc,"Dodge Key (Q)","DodgeKey")
+    addKeybind(kc,"AP Breaker Key","APBreakerKey")
 
-    local sysCard = makeCard(pages["Config"], "System")
-    makeToggle(sysCard, "Safe Mode (input rate cap)", "SafeMode")
-    makeToggle(sysCard, "Auto Save Config", "AutoSave")
-    makeToggle(sysCard, "Debug Logging", "Debug")
+    local sc=card(pages["Config"],"System")
+    addToggle(sc,"Safe Mode","SafeMode")
+    addToggle(sc,"Auto Save Config","AutoSave")
+    addToggle(sc,"Debug Logging","Debug")
 
-    local resetRow = Instance.new("Frame")
-    resetRow.Size = UDim2.new(1, 0, 0, 40)
-    resetRow.BackgroundTransparency = 1
-    addRow(sysCard, resetRow)
-    local resetBtn = Instance.new("TextButton")
-    resetBtn.Size = UDim2.new(0, 170, 0, 30)
-    resetBtn.Position = UDim2.new(0.5, -85, 0.5, -15)
-    resetBtn.BackgroundColor3 = Color3.fromRGB(120, 32, 48)
-    resetBtn.Text = "RESET CONFIG"
-    resetBtn.TextColor3 = Color3.fromRGB(255, 225, 230)
-    resetBtn.Font = Enum.Font.GothamBold
-    resetBtn.TextSize = 11
-    resetBtn.AutoButtonColor = false
-    resetBtn.Parent = resetRow
-    addCorner(resetBtn, 8)
-    addStroke(resetBtn, Color3.fromRGB(255, 110, 130), 0.4, 1)
-    resetBtn.MouseButton1Click:Connect(function()
-        for k, v in pairs(DEFAULTS) do Config[k] = v end
-        for _, fn in ipairs(uiRefreshers) do pcall(fn) end
-        saveConfig()
-        notify("Config reset to defaults.")
+    local rr=Instance.new("Frame"); rr.Size=UDim2.new(1,0,0,40); rr.BackgroundTransparency=1; addRow(sc,rr)
+    local rb=Instance.new("TextButton",rr)
+    rb.Size=UDim2.new(0,170,0,30); rb.Position=UDim2.new(0.5,-85,0.5,-15)
+    rb.BackgroundColor3=Color3.fromRGB(120,32,48); rb.Text="RESET CONFIG"; rb.TextColor3=Color3.fromRGB(255,225,230)
+    rb.Font=Enum.Font.GothamBold; rb.TextSize=11; rb.AutoButtonColor=false; corner(rb,8)
+    rb.MouseButton1Click:Connect(function()
+        for k,v in pairs(D) do C[k]=v end
+        for _,fn in ipairs(refs) do pcall(fn) end
+        saveCfg(); notify("Config reset.")
     end)
 
-    local minimized = false
-    closeBtn.MouseButton1Click:Connect(function() main.Visible = false end)
-    minBtn.MouseButton1Click:Connect(function()
-        minimized = not minimized
-        main.Size = minimized and UDim2.new(0, 760, 0, 64) or UDim2.new(0, 760, 0, 580)
-        sidebar.Visible = not minimized
-        contentArea.Visible = not minimized
+    local min=false
+    closeB.MouseButton1Click:Connect(function() main.Visible=false end)
+    minB.MouseButton1Click:Connect(function()
+        min=not min
+        main.Size=min and UDim2.new(0,760,0,64) or UDim2.new(0,760,0,580)
+        side.Visible=not min; ca.Visible=not min
     end)
 
     task.spawn(function()
-        while State.Running do
-            task.wait(0.5)
-            if not State.Running then break end
-            fpsPill.Text = string.format("FPS %.0f", State.FPS)
-            cachePill.Text = string.format("CACHE %d", #APBreaker.CachedAnims)
-            local lockName = State.LockedTarget and State.LockedTarget.Name or "NONE"
-            if #lockName > 10 then lockName = lockName:sub(1, 10) .. "..." end
-            lockPill.Text = "LOCK " .. lockName
-            footerStatus.Text = string.format("Cache: %d\nTarget: %s\nGuard: %s",
-                #APBreaker.CachedAnims,
-                State.LockedTarget and State.LockedTarget.Name or "none",
-                Config.AntiSelfParryGuard and "ON" or "OFF")
+        while S.Running do
+            task.wait(0.5); if not S.Running then break end
+            fpsP.Text=string.format("FPS %.0f",S.FPS)
+            cacheP.Text=string.format("CACHE %d",#APB.Anims)
+            local ln=S.Locked and S.Locked.Name or "NONE"
+            if #ln>10 then ln=ln:sub(1,10).."..." end
+            lockP.Text="LOCK "..ln
+            fStat.Text=string.format("Cache: %d\nTarget: %s\nGuard: %s",#APB.Anims,
+                S.Locked and S.Locked.Name or "none", C.AntiSelfGuard and "ON" or "OFF")
         end
     end)
-
-    return screen
+    return sg
 end
 
-local gui = buildGUI()
+local gui=buildGUI()
 
--- ============================================================
--- HOTKEYS
--- ============================================================
-local hotkeyConn = UserInputService.InputBegan:Connect(function(input, gp)
+table.insert(S.Conns, UIS.InputBegan:Connect(function(inp,gp)
     if gp then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then
-        if State.Main then State.Main.Visible = not State.Main.Visible end
-    elseif input.KeyCode == Enum.KeyCode.L then
-        local nearest = findNearestLiving(Config.ParryDistance * 2)
-        if nearest then
-            State.LockedTarget = (State.LockedTarget == nearest) and nil or nearest
-            notify(State.LockedTarget and ("Locked: " .. nearest.Name) or "Unlocked.")
+    if inp.KeyCode==Enum.KeyCode.RightShift then
+        if S.Main then S.Main.Visible=not S.Main.Visible end
+    elseif inp.KeyCode==Enum.KeyCode.L then
+        local n=nearestLiving(C.ParryDistance*2)
+        if n then
+            S.Locked=(S.Locked==n) and nil or n
+            notify(S.Locked and ("Locked: "..n.Name) or "Unlocked.")
         end
     end
-end)
-table.insert(State.Connections, hotkeyConn)
+end))
 
--- ============================================================
--- CLEANUP
--- ============================================================
 local function cleanup()
-    State.Running = false
-    for _, conn in ipairs(State.Connections) do
-        pcall(function() conn:Disconnect() end)
-    end
-    State.Connections = {}
-    APBreaker.destroy()
-    for unit in pairs(State.ESPObjects) do removeESP(unit) end
+    S.Running=false
+    for _,c in ipairs(S.Conns) do pcall(function() c:Disconnect() end) end
+    S.Conns={}; APB.destroy()
+    for u in pairs(S.ESP) do rmESP(u) end
     if gui then gui:Destroy() end
-    if notificationGui then notificationGui:Destroy() end
+    if nGui then nGui:Destroy() end
 end
 
--- ============================================================
--- INIT
--- ============================================================
-APBreaker.init()
-
-_G.ProjectSakura = {
-    Config = Config,
-    State = State,
-    Cleanup = cleanup,
-    Notify = notify,
-    APBreaker = APBreaker,
-    FireParry = fireParryTap,
-    FireDodge = fireDodge,
-    FireFaint = fireFaint,
-    RefreshUnits = refreshUnits,
-}
-
+APB.init()
+_G.ProjectSakura = { Config=C, State=S, Cleanup=cleanup, Notify=notify, APBreaker=APB, FireParry=fireParryTap, FireDodge=fireDodge, FireFaint=fireFaint, RefreshUnits=refreshUnits }
 notify("Project Sakura v1.9 loaded. RShift hide, L lock.")
 print("[Project Sakura] v1.9 loaded. GUI ready.")
