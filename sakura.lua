@@ -1,5 +1,5 @@
--- Project Sakura v1.5 — Link Start Hub (reworked GUI + anti self-nuke AP)
--- Client-side. Executor with VirtualInputManager + RunService required.
+-- Project Sakura v1.6 — Link Start Hub
+-- Fixes: Right-click feint, accurate per-attack parry timing (hold through hit, no spam-lock), better parry tracking.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -24,16 +24,18 @@ local Config = {
 
     ParryEnabled = false,
     ParryKey = Enum.KeyCode.F,
-    ParryInterval = 0.035,
+    ParryInterval = 0.04,
     ParryDistance = 24,
+    ParryLeadTime = 0.12,
+    ParryHoldBuffer = 0.08,
+    ParryCooldown = 0.12,
+    ParryHitRatio = 0.78,
+    ParryFallbackWindup = 0.38,
     ParryReactWindow = 0.60,
-    ParryBurstMax = 4,
-    ParryAttackCooldown = 0.18,
-    ParryMobs = true,
     ParryAggressive = false,
 
     FaintEnabled = false,
-    FaintKey = Enum.KeyCode.R,
+    FaintButton = Enum.UserInputType.MouseButton2,
     FaintDelay = 0.12,
 
     DodgeEnabled = false,
@@ -88,15 +90,15 @@ local State = {
     FPS = 60, Frames = 0,
     LockedTarget = nil,
     GUI = nil, Main = nil,
-    LastParryTarget = nil,
-    LastParryStamp = 0,
-    ParryBurst = 0,
-    LastBurstTime = 0,
+    ParryKeyDown = false,
+    ParryCooldownUntil = 0,
+    FallbackParryStamp = 0,
 }
 
 local UnitCache = { list = {}, lastScan = 0 }
 local UnitObservers = {}
 local UnitAttackTime = {}
+local UnitAttackTracks = {}
 
 local CONFIG_FILE = "project_sakura_config.json"
 
@@ -118,6 +120,7 @@ local function bindCharacter(char)
         State.Animator = Instance.new("Animator")
         State.Animator.Parent = State.Humanoid
     end
+    UnitAttackTracks[char] = nil
 end
 
 if LocalPlayer.Character then bindCharacter(LocalPlayer.Character) end
@@ -185,8 +188,7 @@ local function loadConfig()
             end
         end
     end
-    -- Migrate old configs that could self-parry by spamming the parry key as AP key.
-    if Config.APBreakerKey == Config.ParryKey or Config.APBreakerKey == Config.FaintKey or Config.APBreakerKey == Config.DodgeKey then
+    if Config.APBreakerKey == Config.ParryKey or Config.APBreakerKey == Config.DodgeKey or Config.APBreakerKey == Config.DodgeCancelKey then
         if Config.APMode == "Key" or Config.APMode == "Hybrid" then
             Config.APMode = "Anim"
         end
@@ -221,15 +223,63 @@ local function sendKey(key, holdTime)
     return true
 end
 
+local function mouseButtonNumber(inputType)
+    if inputType == Enum.UserInputType.MouseButton1 then return 1 end
+    if inputType == Enum.UserInputType.MouseButton2 then return 2 end
+    if inputType == Enum.UserInputType.MouseButton3 then return 3 end
+    return 2
+end
+
+local function sendMouseButton(inputType, holdTime)
+    if not canSendInput() then return false end
+    local num = mouseButtonNumber(inputType)
+    local ok = pcall(function()
+        VirtualInputManager:SendMouseButtonEvent(0, 0, num, true, game, 0)
+    end)
+    if not ok then return false end
+    task.delay(holdTime or 0.03, function()
+        pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(0, 0, num, false, game, 0)
+        end)
+    end)
+    return true
+end
+
 local function isAPKeyDangerous()
     return Config.APBreakerKey == Config.ParryKey
-        or Config.APBreakerKey == Config.FaintKey
         or Config.APBreakerKey == Config.DodgeKey
         or Config.APBreakerKey == Config.DodgeCancelKey
 end
 
 -- ============================================================
--- UNIT SCAN (players + mobs/dummies recursively)
+-- PARRY REQUEST (hold through hit, single press, cooldown)
+-- ============================================================
+local function requestParry(holdDuration)
+    local t = now()
+    if State.ParryKeyDown then return false end
+    if t - State.LastParry < Config.ParryInterval then return false end
+    if t < State.ParryCooldownUntil then return false end
+    if not canSendInput() then return false end
+
+    State.LastParry = t
+    State.ParryKeyDown = true
+
+    local hold = math.clamp(holdDuration or 0.12, 0.04, 0.45)
+    State.ParryCooldownUntil = t + hold + Config.ParryCooldown
+
+    VirtualInputManager:SendKeyEvent(true, Config.ParryKey, false, game)
+    task.delay(hold, function()
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(false, Config.ParryKey, false, game)
+        end)
+        State.ParryKeyDown = false
+    end)
+    log("parry hold", hold)
+    return true
+end
+
+-- ============================================================
+-- UNIT SCAN
 -- ============================================================
 local UNIT_ANIM_EXCLUDES = {
     "roll", "cancel", "crouch", "slide", "freefall", "jump", "land",
@@ -239,12 +289,22 @@ local UNIT_ANIM_EXCLUDES = {
 
 local ATTACK_NAME_PATTERNS = {
     "deathblow", "telegraph", "parry", "attack", "slash", "swing",
-    "heavy", "crit", "critical", "m1", "combo", "strike", "hit", "punch", "kick", "skill",
+    "heavy", "crit", "critical", "m1", "combo", "strike", "hit",
+    "punch", "kick", "skill", "ability", "mantra", "stab", "shoot", "cast",
 }
 
 local function animNameExcluded(name)
     local n = (name or ""):lower()
     for _, pat in ipairs(UNIT_ANIM_EXCLUDES) do
+        if n:find(pat, 1, true) then return true end
+    end
+    return false
+end
+
+local function isAttackAnimName(name)
+    if animNameExcluded(name) then return false end
+    local n = (name or ""):lower()
+    for _, pat in ipairs(ATTACK_NAME_PATTERNS) do
         if n:find(pat, 1, true) then return true end
     end
     return false
@@ -258,11 +318,42 @@ local function isLocalModel(model)
     return false
 end
 
-local function observeUnit(model, hum)
+local function registerAttackTrack(model, track, name)
     if isLocalModel(model) then return end
-    if UnitObservers[model] then return end
+    local len = 0
+    pcall(function() len = track.Length end)
+    local speed = 1
+    pcall(function() speed = track.Speed or 1 end)
+    if speed <= 0.05 then speed = 1 end
+
+    local dur
+    if len and len > 0.03 then
+        dur = len / speed
+    else
+        dur = Config.ParryFallbackWindup
+    end
+
+    local hitAt = now() + dur * Config.ParryHitRatio
+    local byUnit = UnitAttackTracks[model]
+    if not byUnit then
+        byUnit = {}
+        UnitAttackTracks[model] = byUnit
+    end
+    byUnit[track] = {
+        hitAt = hitAt,
+        done = false,
+        name = name,
+        created = now(),
+        track = track,
+    }
+    log("attack track", model.Name, name, string.format("hit in %.2fs", hitAt - now()))
+end
+
+local function observeUnit(model, hum)
+    if isLocalModel(model) or UnitObservers[model] then return end
     local animator = hum:FindFirstChildOfClass("Animator") or hum:FindFirstChildWhichIsA("Animator")
     if not animator then return end
+
     local conn = animator.AnimationPlayed:Connect(function(track)
         if isLocalModel(model) then return end
         local anim = track and track.Animation
@@ -270,8 +361,24 @@ local function observeUnit(model, hum)
         if name == "" then return end
         if animNameExcluded(name) then return end
         UnitAttackTime[model] = now()
+        if isAttackAnimName(name) then
+            registerAttackTrack(model, track, name)
+        end
     end)
     UnitObservers[model] = conn
+
+    pcall(function()
+        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+            local anim = track.Animation
+            local name = (anim and anim.Name) or (track and track.Name) or ""
+            if name ~= "" and not animNameExcluded(name) then
+                UnitAttackTime[model] = now()
+                if isAttackAnimName(name) then
+                    registerAttackTrack(model, track, name)
+                end
+            end
+        end
+    end)
 end
 
 local function scanRecursive(container, out, depth)
@@ -310,16 +417,19 @@ local function refreshUnits()
     end
     UnitCache.list = found
     UnitCache.lastScan = now()
+
+    for model in pairs(UnitAttackTracks) do
+        if not found[model] then UnitAttackTracks[model] = nil end
+    end
 end
 
 refreshUnits()
 
 -- ============================================================
--- DETECTION
+-- DETECTION (fallback)
 -- ============================================================
 local function isTelegraphing(unit)
     if not unit or not unit.Parent or isLocalModel(unit) then return false end
-
     if unit:GetAttribute("Deathblow") == true then return true end
     if unit:GetAttribute("Telegraph") == true then return true end
     if unit:GetAttribute("Parryable") == true then return true end
@@ -332,9 +442,7 @@ local function isTelegraphing(unit)
     end
 
     local at = UnitAttackTime[unit]
-    if at and (now() - at) <= Config.ParryReactWindow then
-        return true
-    end
+    if at and (now() - at) <= Config.ParryReactWindow then return true end
 
     local hum = unit:FindFirstChildOfClass("Humanoid")
     if hum then
@@ -417,41 +525,51 @@ local function findNearestLiving(maxDist)
 end
 
 -- ============================================================
+-- ATTACK TRACK PROCESSING
+-- ============================================================
+local function processAttackTracks(t)
+    if not State.HRP or not State.HRP.Parent then return end
+
+    for unit, byUnit in pairs(UnitAttackTracks) do
+        if not unit.Parent or isLocalModel(unit) then
+            UnitAttackTracks[unit] = nil
+        else
+            local hum = unit:FindFirstChildOfClass("Humanoid")
+            if not hum or hum.Health <= 0 then
+                UnitAttackTracks[unit] = nil
+            else
+                local root = unit:FindFirstChild("HumanoidRootPart") or unit:FindFirstChild("Head")
+                local inRange = false
+                if root then
+                    local dist = (root.Position - State.HRP.Position).Magnitude
+                    if dist <= Config.ParryDistance then inRange = true end
+                end
+
+                if inRange then
+                    for track, info in pairs(byUnit) do
+                        if t - info.created > 3.5 then
+                            byUnit[track] = nil
+                        elseif not info.done then
+                            local rem = info.hitAt - t
+                            if rem <= Config.ParryLeadTime and rem >= -0.22 then
+                                local hold = math.clamp(rem + Config.ParryHoldBuffer, 0.06, 0.38)
+                                if requestParry(hold) then
+                                    info.done = true
+                                end
+                            elseif rem < -0.30 then
+                                info.done = true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
 -- ACTIONS
 -- ============================================================
-local function fireParry()
-    local t = now()
-    if t - State.LastParry < Config.ParryInterval then return end
-    State.LastParry = t
-    sendKey(Config.ParryKey, 0.01)
-    log("parry")
-end
-
-local function fireAutoParryForTarget(target)
-    local t = now()
-    if Config.ParryAggressive then
-        fireParry()
-        return
-    end
-    local stamp = UnitAttackTime[target] or 0
-    if State.LastParryTarget ~= target or stamp ~= State.LastParryStamp then
-        State.LastParryTarget = target
-        State.LastParryStamp = stamp
-        State.ParryBurst = 0
-        State.LastBurstTime = 0
-    end
-    if t - State.LastBurstTime > Config.ParryAttackCooldown then
-        State.ParryBurst = 0
-    end
-    if State.ParryBurst >= Config.ParryBurstMax then return end
-    if t - State.LastParry < Config.ParryInterval then return end
-    State.LastParry = t
-    State.LastBurstTime = t
-    State.ParryBurst = State.ParryBurst + 1
-    sendKey(Config.ParryKey, 0.01)
-    log("parry burst", State.ParryBurst)
-end
-
 local function fireDodge()
     local t = now()
     if t - State.LastDodge < Config.DodgeCooldown then return end
@@ -464,9 +582,11 @@ local function fireFaint()
     local t = now()
     if t - State.LastFaint < 0.5 then return end
     State.LastFaint = t
-    sendKey(Config.FaintKey, 0.01)
-    task.delay(Config.FaintDelay, function() fireParry() end)
-    log("faint->parry")
+    sendMouseButton(Config.FaintButton, 0.03)
+    task.delay(Config.FaintDelay, function()
+        requestParry(0.12)
+    end)
+    log("feint->parry")
 end
 
 -- ============================================================
@@ -847,17 +967,47 @@ local heartbeat = RunService.Heartbeat:Connect(function(dt)
         refreshUnits()
     end
 
-    local target = findTarget(Config.ParryDistance)
+    if Config.ParryEnabled then
+        processAttackTracks(t)
 
-    if Config.ParryEnabled and target then fireAutoParryForTarget(target) end
-    if Config.FaintEnabled and target then fireFaint() end
+        if Config.ParryAggressive then
+            local target = findTarget(Config.ParryDistance)
+            if target then requestParry(0.10) end
+        else
+            local target = findTarget(Config.ParryDistance)
+            if target then
+                local byUnit = UnitAttackTracks[target]
+                local hasPending = false
+                if byUnit then
+                    for _, info in pairs(byUnit) do
+                        if not info.done then hasPending = true break end
+                    end
+                end
+                if not hasPending then
+                    local stamp = UnitAttackTime[target]
+                    if stamp and (t - stamp) <= Config.ParryReactWindow and State.FallbackParryStamp ~= stamp then
+                        State.FallbackParryStamp = stamp
+                        requestParry(0.14)
+                    end
+                end
+            end
+        end
+    end
 
-    if Config.DodgeEnabled and target then
-        local root = target:FindFirstChild("HumanoidRootPart") or target:FindFirstChild("Head")
-        if root then
-            local dist = (root.Position - State.HRP.Position).Magnitude
-            local eta = dist / math.max(Config.DodgeAttackSpeed, 1)
-            if eta <= Config.DodgeThreshold then fireDodge() end
+    if Config.FaintEnabled then
+        local target = findTarget(Config.ParryDistance)
+        if target then fireFaint() end
+    end
+
+    if Config.DodgeEnabled then
+        local target = findTarget(Config.ParryDistance)
+        if target then
+            local root = target:FindFirstChild("HumanoidRootPart") or target:FindFirstChild("Head")
+            if root then
+                local dist = (root.Position - State.HRP.Position).Magnitude
+                local eta = dist / math.max(Config.DodgeAttackSpeed, 1)
+                if eta <= Config.DodgeThreshold then fireDodge() end
+            end
         end
     end
 
@@ -936,7 +1086,7 @@ local function notify(text, duration)
 end
 
 -- ============================================================
--- GUI (dark sakura glassmorphism, no macOS dots)
+-- GUI
 -- ============================================================
 local uiRefreshers = {}
 
@@ -954,15 +1104,6 @@ local function addStroke(parent, color, transparency, thickness)
     s.Thickness = thickness or 1
     s.Parent = parent
     return s
-end
-
-local function addPadding(parent, top, bottom, left, right)
-    local p = Instance.new("UIPadding")
-    p.PaddingTop = UDim.new(0, top or 0)
-    p.PaddingBottom = UDim.new(0, bottom or 0)
-    p.PaddingLeft = UDim.new(0, left or 0)
-    p.PaddingRight = UDim.new(0, right or 0)
-    p.Parent = parent
 end
 
 local function addGradient(parent, c1, c2, rotation)
@@ -1005,7 +1146,6 @@ local function buildGUI()
     addCorner(main, 16)
     addStroke(main, Color3.fromRGB(255, 120, 160), 0.72, 1)
 
-    -- Background image
     local bgImage = Instance.new("ImageLabel")
     bgImage.Name = "SakuraBG"
     bgImage.Size = UDim2.new(1, 0, 1, 0)
@@ -1018,7 +1158,6 @@ local function buildGUI()
     bgImage.Parent = main
     addCorner(bgImage, 16)
 
-    -- Dark vignette overlay
     local overlay = Instance.new("Frame")
     overlay.Size = UDim2.new(1, 0, 1, 0)
     overlay.BackgroundColor3 = Color3.fromRGB(10, 6, 16)
@@ -1029,7 +1168,6 @@ local function buildGUI()
     addCorner(overlay, 16)
     addGradient(overlay, Color3.fromRGB(10, 6, 16), Color3.fromRGB(24, 12, 30), 90)
 
-    -- Neon ambient blobs
     local glow1 = Instance.new("Frame")
     glow1.Size = UDim2.new(0, 320, 0, 320)
     glow1.Position = UDim2.new(1, -200, 0, -150)
@@ -1050,7 +1188,6 @@ local function buildGUI()
     glow2.Parent = main
     addCorner(glow2, 130)
 
-    -- Header
     local header = Instance.new("Frame")
     header.Name = "Header"
     header.Size = UDim2.new(1, 0, 0, 64)
@@ -1069,7 +1206,6 @@ local function buildGUI()
     headerLine.ZIndex = 5
     headerLine.Parent = header
 
-    -- Brand icon
     local brandIcon = Instance.new("Frame")
     brandIcon.Size = UDim2.new(0, 38, 0, 38)
     brandIcon.Position = UDim2.new(0, 18, 0.5, -19)
@@ -1108,7 +1244,7 @@ local function buildGUI()
     brandSub.Size = UDim2.new(0, 300, 0, 14)
     brandSub.Position = UDim2.new(0, 68, 0, 33)
     brandSub.BackgroundTransparency = 1
-    brandSub.Text = "LINK START AUTOMATION SUITE  •  v1.5"
+    brandSub.Text = "LINK START AUTOMATION SUITE  •  v1.6"
     brandSub.TextColor3 = Color3.fromRGB(170, 150, 185)
     brandSub.TextXAlignment = Enum.TextXAlignment.Left
     brandSub.Font = Enum.Font.Gotham
@@ -1116,7 +1252,6 @@ local function buildGUI()
     brandSub.ZIndex = 6
     brandSub.Parent = header
 
-    -- Stat pills in header
     local statHolder = Instance.new("Frame")
     statHolder.Size = UDim2.new(0, 320, 0, 26)
     statHolder.Position = UDim2.new(1, -420, 0.5, -13)
@@ -1155,7 +1290,6 @@ local function buildGUI()
     local cachePill = makePill("CACHE 0", Config.AccentSecondary)
     local lockPill = makePill("LOCK NONE", Color3.fromRGB(255, 190, 120))
 
-    -- Window buttons (minimal, not macOS dots)
     local function makeWinBtn(text, hoverColor)
         local b = Instance.new("TextButton")
         b.Size = UDim2.new(0, 30, 0, 28)
@@ -1180,7 +1314,6 @@ local function buildGUI()
     local minBtn = makeWinBtn("—", Color3.fromRGB(50, 32, 62))
     minBtn.Position = UDim2.new(1, -80, 0.5, -14)
 
-    -- Custom drag
     local draggingWindow = false
     local dragStart = nil
     local startPos = nil
@@ -1201,7 +1334,6 @@ local function buildGUI()
         end
     end)
 
-    -- Sidebar
     local sidebar = Instance.new("Frame")
     sidebar.Name = "Sidebar"
     sidebar.Size = UDim2.new(0, 172, 1, -84)
@@ -1239,7 +1371,6 @@ local function buildGUI()
     navLayout.SortOrder = Enum.SortOrder.LayoutOrder
     navLayout.Parent = navHolder
 
-    -- Sidebar footer stats
     local footerBox = Instance.new("Frame")
     footerBox.Size = UDim2.new(1, -16, 0, 86)
     footerBox.Position = UDim2.new(0, 8, 1, -96)
@@ -1287,7 +1418,6 @@ local function buildGUI()
     hint.ZIndex = 5
     hint.Parent = sidebar
 
-    -- Content area
     local contentArea = Instance.new("Frame")
     contentArea.Size = UDim2.new(1, -208, 1, -82)
     contentArea.Position = UDim2.new(0, 200, 0, 72)
@@ -1717,6 +1847,58 @@ local function buildGUI()
         end)
     end
 
+    local function makeMouseBind(card, label, key)
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, 0, 0, 32)
+        row.BackgroundTransparency = 1
+        addRow(card, row)
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, -140, 1, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = label
+        lbl.TextColor3 = Color3.fromRGB(232, 225, 240)
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Font = Enum.Font.Gotham
+        lbl.TextSize = 13
+        lbl.Parent = row
+
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0, 130, 0, 24)
+        btn.Position = UDim2.new(1, -130, 0.5, -12)
+        btn.BackgroundColor3 = Color3.fromRGB(36, 24, 48)
+        btn.BackgroundTransparency = 0.12
+        btn.Text = Config[key].Name
+        btn.TextColor3 = Config.AccentColor
+        btn.Font = Enum.Font.GothamMedium
+        btn.TextSize = 12
+        btn.AutoButtonColor = false
+        btn.Parent = row
+        addCorner(btn, 6)
+        addStroke(btn, Config.AccentColor, 0.7, 1)
+
+        local function refresh()
+            btn.Text = Config[key].Name
+        end
+        table.insert(uiRefreshers, refresh)
+
+        btn.MouseButton1Click:Connect(function()
+            btn.Text = "..."
+            local conn
+            conn = UserInputService.InputBegan:Connect(function(input, gp)
+                if gp then return end
+                if input.UserInputType == Enum.UserInputType.MouseButton1
+                    or input.UserInputType == Enum.UserInputType.MouseButton2
+                    or input.UserInputType == Enum.UserInputType.MouseButton3 then
+                    Config[key] = input.UserInputType
+                    refresh()
+                    conn:Disconnect()
+                    saveConfig()
+                end
+            end)
+        end)
+    end
+
     local function makeCycle(card, label, key, options)
         local row = Instance.new("Frame")
         row.Size = UDim2.new(1, 0, 0, 32)
@@ -1762,19 +1944,20 @@ local function buildGUI()
         end)
     end
 
-    -- Combat page
-    local parryCard = makeCard(pages["Combat"], "Auto Parry")
+    -- Combat
+    local parryCard = makeCard(pages["Combat"], "Auto Parry (timing-based)")
     makeToggle(parryCard, "Auto Parry (players + mobs)", "ParryEnabled")
     makeToggle(parryCard, "Aggressive Parry Spam", "ParryAggressive")
-    makeSlider(parryCard, "Parry Interval", "ParryInterval", 0.01, 0.2, 0.005, function(v) return string.format("%.3fs", v) end)
     makeSlider(parryCard, "Parry Distance", "ParryDistance", 5, 60, 1, function(v) return string.format("%.0f", v) end)
-    makeSlider(parryCard, "Reaction Window", "ParryReactWindow", 0.1, 2, 0.05, function(v) return string.format("%.2fs", v) end)
-    makeSlider(parryCard, "Burst Max", "ParryBurstMax", 1, 10, 1, function(v) return string.format("%.0f", v) end)
-    makeSlider(parryCard, "Attack Cooldown", "ParryAttackCooldown", 0.05, 0.6, 0.01, function(v) return string.format("%.2fs", v) end)
+    makeSlider(parryCard, "Lead Time", "ParryLeadTime", 0.02, 0.4, 0.01, function(v) return string.format("%.2fs", v) end)
+    makeSlider(parryCard, "Hold Buffer", "ParryHoldBuffer", 0.02, 0.3, 0.01, function(v) return string.format("%.2fs", v) end)
+    makeSlider(parryCard, "Parry Cooldown", "ParryCooldown", 0.04, 0.6, 0.01, function(v) return string.format("%.2fs", v) end)
+    makeSlider(parryCard, "Hit Ratio", "ParryHitRatio", 0.4, 1.0, 0.01, function(v) return string.format("%.2f", v) end)
+    makeSlider(parryCard, "Fallback Windup", "ParryFallbackWindup", 0.1, 1.0, 0.02, function(v) return string.format("%.2fs", v) end)
 
-    local faintCard = makeCard(pages["Combat"], "Auto Faint")
-    makeToggle(faintCard, "Auto Faint -> Parry", "FaintEnabled")
-    makeSlider(faintCard, "Faint Delay", "FaintDelay", 0.02, 0.5, 0.01, function(v) return string.format("%.2fs", v) end)
+    local faintCard = makeCard(pages["Combat"], "Auto Feint")
+    makeToggle(faintCard, "Auto Feint -> Parry", "FaintEnabled")
+    makeSlider(faintCard, "Feint Delay", "FaintDelay", 0.02, 0.5, 0.01, function(v) return string.format("%.2fs", v) end)
 
     local dodgeCard = makeCard(pages["Combat"], "Auto Dodge")
     makeToggle(dodgeCard, "Auto Dodge", "DodgeEnabled")
@@ -1784,7 +1967,7 @@ local function buildGUI()
     makeToggle(dodgeCard, "Auto Dodge Cancel", "DodgeCancelEnabled")
     makeSlider(dodgeCard, "Dodge Cancel Window", "DodgeCancelWindow", 0.02, 0.5, 0.01, function(v) return string.format("%.2fs", v) end)
 
-    -- ESP page
+    -- ESP
     local espCard = makeCard(pages["ESP"], "ESP")
     makeToggle(espCard, "ESP Enabled", "ESPEnabled")
     makeToggle(espCard, "Show Name", "ESPShowName")
@@ -1793,7 +1976,7 @@ local function buildGUI()
     makeToggle(espCard, "Show Distance", "ESPShowDistance")
     makeSlider(espCard, "ESP Max Distance", "ESPMaxDistance", 50, 1000, 10, function(v) return string.format("%.0fm", v) end)
 
-    -- AP page
+    -- AP
     local apCard = makeCard(pages["AP"], "Auto-Parry Breaker")
     makeCycle(apCard, "AP Mode", "APMode", {"Anim", "Key", "Hybrid"})
     makeToggle(apCard, "AP Breaker", "APBreakerEnabled")
@@ -1808,11 +1991,11 @@ local function buildGUI()
     makeSlider(apCard, "Fake Anim Max Hold", "FakeAnimMaxHold", 0.3, 3, 0.1, function(v) return string.format("%.2fs", v) end)
     makeToggle(apCard, "Anti Self-Parry Guard", "AntiSelfParryGuard")
 
-    -- Config page
+    -- Config
     local keyCard = makeCard(pages["Config"], "Keybinds")
-    makeKeybind(keyCard, "Parry Key", "ParryKey")
-    makeKeybind(keyCard, "Faint Key", "FaintKey")
-    makeKeybind(keyCard, "Dodge Key", "DodgeKey")
+    makeKeybind(keyCard, "Parry Key (F)", "ParryKey")
+    makeMouseBind(keyCard, "Feint Button (RMB)", "FaintButton")
+    makeKeybind(keyCard, "Dodge Key (Q)", "DodgeKey")
     makeKeybind(keyCard, "Dodge Cancel Key", "DodgeCancelKey")
     makeKeybind(keyCard, "AP Breaker Key", "APBreakerKey")
 
@@ -1847,7 +2030,6 @@ local function buildGUI()
         notify("Config reset to defaults.")
     end)
 
-    -- Window buttons
     local minimized = false
     closeBtn.MouseButton1Click:Connect(function()
         main.Visible = false
@@ -1859,19 +2041,15 @@ local function buildGUI()
         contentArea.Visible = not minimized
     end)
 
-    -- Live stats
     task.spawn(function()
         while State.Running do
             task.wait(0.5)
             if not State.Running then break end
-            local fpsText = string.format("FPS %.0f", State.FPS)
-            local cacheText = string.format("CACHE %d", #APBreaker.CachedAnims)
+            fpsPill.Text = string.format("FPS %.0f", State.FPS)
+            cachePill.Text = string.format("CACHE %d", #APBreaker.CachedAnims)
             local lockName = State.LockedTarget and State.LockedTarget.Name or "NONE"
             if #lockName > 10 then lockName = lockName:sub(1, 10) .. "..." end
-            local lockText = "LOCK " .. lockName
-            fpsPill.Text = fpsText
-            cachePill.Text = cacheText
-            lockPill.Text = lockText
+            lockPill.Text = "LOCK " .. lockName
             footerStatus.Text = string.format(
                 "Cache: %d\nTarget: %s\nGuard: %s",
                 #APBreaker.CachedAnims,
@@ -1929,11 +2107,11 @@ _G.ProjectSakura = {
     Cleanup = cleanup,
     Notify = notify,
     APBreaker = APBreaker,
-    FireParry = fireParry,
+    RequestParry = requestParry,
     FireDodge = fireDodge,
     FireFaint = fireFaint,
     RefreshUnits = refreshUnits,
 }
 
-notify("Project Sakura v1.5 loaded. RShift hide, L lock.")
-print("[Project Sakura] v1.5 loaded. GUI ready.")
+notify("Project Sakura v1.6 loaded. RShift hide, L lock.")
+print("[Project Sakura] v1.6 loaded. GUI ready.")
