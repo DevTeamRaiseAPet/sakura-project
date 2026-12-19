@@ -1,4 +1,4 @@
--- Project Sakura v4.1 — player detection fix + auto-feint
+-- Project Sakura v4.2 — facing + LOS check, attack-part watch, player detection
 local P=game:GetService("Players") local R=game:GetService("RunService")
 local VI=game:GetService("VirtualInputManager") local W=game:GetService("Workspace")
 local U=game:GetService("UserInputService") local T=game:GetService("TweenService")
@@ -15,7 +15,11 @@ local C={
     PK=Enum.KeyCode.F,
     UseRemoteFallback=true,
     AutoFeint=true, FeintCD=0.2,
-    ShowHB=true, AttHBRange=10, PlrHBRange=3,
+    ShowHB=true, AttHBRange=15, PlrHBRange=3,
+    FaceDot=0.0,         -- NEW: attacker must face player within this dot product
+    UseLOS=true,          -- NEW: raycast check
+    RecheckAtFire=true,   -- NEW: re-verify facing at fire time
+    WatchParts=false,     -- NEW: diagnostic for projectile/hitbox parts
     DOn=false, DDist=20, DCD=1.5, DDelayMs=280,
     DCancelOn=true, DCancelMs=80,
     DK=Enum.KeyCode.Q, DCBtn=Enum.UserInputType.MouseButton2,
@@ -23,8 +27,7 @@ local C={
     EOn=true, EN=true, EL=true, EH=true, EMD=300, EMobs=true,
     EC=Color3.new(1,1,1),
     Dbg=true, IntroOn=true,
-    PlayerAnimDetect=true, -- NEW: player anim fallback
-    AttackAnimHook=true,   -- NEW: AttackAnim remote hook
+    PlayerAnimDetect=true, AttackAnimHook=true,
 }
 
 local S={
@@ -38,10 +41,12 @@ local S={
     Stats={parries=0, perfect=0, dodges=0},
     Ping=0, PingAt=0,
     Atk=0, FireOK=0, FireFail=0, OverlapMiss=0, FeintCount=0,
+    FaceSkip=0, LOSSkip=0, RecheckSkip=0,
     LastAtt={},
     GUI=nil, Main=nil,
     LastVimErr=nil, LastRemErr=nil,
-    AttackAnimHooked=false,
+    AttackAnimHooked=false, VfxHooked=false, AfterImgHooked=false,
+    PartWatcher=nil,
 }
 
 local function isLoc(m)
@@ -168,11 +173,73 @@ local function removeAllHB()
     S.PlrHB=nil
 end
 
+-- NEW: facing check
+local function facingCheck(attacker)
+    if not S.HRP then return false end
+    local attHRP=attacker:FindFirstChild("HumanoidRootPart")
+    if not attHRP then return false end
+    local toPlayer=S.HRP.Position-attHRP.Position
+    local dist=toPlayer.Magnitude
+    if dist<1 then return true end -- overlapping, always allowed
+    local dot=attHRP.CFrame.LookVector:Dot(toPlayer.Unit)
+    return dot>=C.FaceDot
+end
+
+-- NEW: line of sight check
+local function losCheck(attacker)
+    if not C.UseLOS then return true end
+    if not S.HRP then return false end
+    local attHRP=attacker:FindFirstChild("HumanoidRootPart")
+    if not attHRP then return false end
+    local dir=S.HRP.Position-attHRP.Position
+    if dir.Magnitude<1 then return true end
+    local params=RaycastParams.new()
+    params.FilterType=Enum.RaycastFilterType.Exclude
+    local filter={}
+    if S.Char then table.insert(filter,S.Char) end
+    if attacker then table.insert(filter,attacker) end
+    params.FilterDescendantsInstances=filter
+    local ray=W:Raycast(attHRP.Position,dir*1.05,params)
+    return ray==nil
+end
+
+-- NEW: watch for attack parts spawned (diagnostic)
+local function startPartWatch(attacker,duration)
+    if not C.WatchParts then return end
+    if S.PartWatcher then
+        pcall(function() S.PartWatcher:Disconnect() end)
+        S.PartWatcher=nil
+    end
+    local startT=tick()
+    S.PartWatcher=W.DescendantAdded:Connect(function(inst)
+        if tick()-startT>duration then
+            pcall(function() S.PartWatcher:Disconnect() end)
+            S.PartWatcher=nil
+            return
+        end
+        if not inst:IsA("BasePart") then return end
+        local attHRP=attacker:FindFirstChild("HumanoidRootPart")
+        local dAtt=attHRP and(inst.Position-attHRP.Position).Magnitude or 999
+        local dPlr=S.HRP and(inst.Position-S.HRP.Position).Magnitude or 999
+        if dAtt<40 or dPlr<40 then
+            if C.Dbg then
+                warn(string.format("[Sakura] PART %s size=%.1f dAtt=%.1f dPlr=%.1f",
+                    inst.Name,inst.Size.Magnitude,dAtt,dPlr))
+            end
+        end
+    end)
+    task.delay(duration+0.1,function()
+        if S.PartWatcher then
+            pcall(function() S.PartWatcher:Disconnect() end)
+            S.PartWatcher=nil
+        end
+    end)
+end
+
 local function fireParryNow()
     local t=tick()
     if t-S.LP<C.ParryCD then return false end
     S.LP=t
-    -- Auto-feint safety: if user is still swinging, feint first
     if C.AutoFeint and LP.Character then
         local sw=LP.Character:GetAttribute("SwingCommitted")==true
         local pw=LP.Character:GetAttribute("ParryWindow")==true
@@ -180,7 +247,7 @@ local function fireParryNow()
             S.LF=t
             S.FeintCount=S.FeintCount+1
             fireMouse(C.FB,0.03)
-            if C.Dbg then warn("[Sakura] PARRY->FEINT (user still swinging)") end
+            if C.Dbg then warn("[Sakura] FEINT->PARRY") end
             task.delay(0.08,function()
                 local ok=fireVIM(C.PK,C.TapMs/1000)
                 if ok then S.FireOK=S.FireOK+1 end
@@ -226,7 +293,6 @@ local function isOverlap(u)
     return d<=(C.AttHBRange+C.PlrHBRange)
 end
 
--- Unified attack handler
 local function handleAttack(inst, source, len)
     local now=tick()
     if S.LastAtt[inst] and (now-S.LastAtt[inst])<0.15 then return end
@@ -239,20 +305,41 @@ local function handleAttack(inst, source, len)
         createAttHB(inst)
         task.delay(0.5,function() removeAttHB(inst) end)
     end
+    if C.WatchParts then
+        startPartWatch(inst,0.4)
+    end
     if not C.POn then return end
     local allow=(isP and C.PPly)or(not isP and C.PMob)
     if not allow then return end
+    -- Facing check (behind filter)
+    if not facingCheck(inst) then
+        S.FaceSkip=S.FaceSkip+1
+        if C.Dbg then
+            local attHRP=inst:FindFirstChild("HumanoidRootPart")
+            local dot=attHRP and attHRP.CFrame.LookVector:Dot((S.HRP.Position-attHRP.Position).Unit) or -1
+            warn(string.format("[Sakura] %s ATK %s SKIP - attacker not facing (dot=%.2f < %.2f)",
+                source,inst.Name,dot,C.FaceDot))
+        end
+        return
+    end
+    -- LOS check
+    if not losCheck(inst) then
+        S.LOSSkip=S.LOSSkip+1
+        if C.Dbg then warn(string.format("[Sakura] %s ATK %s SKIP - LOS blocked",source,inst.Name)) end
+        return
+    end
+    -- Overlap check
     if not isOverlap(inst) then
         S.OverlapMiss=S.OverlapMiss+1
         if C.Dbg then
             local hrp=inst:FindFirstChild("HumanoidRootPart")
             local d=hrp and S.HRP and(hrp.Position-S.HRP.Position).Magnitude or -1
-            warn(string.format("[Sakura] %s ATK %s (%s) NO OVERLAP dist=%.1f need<=%.1f",
-                source,inst.Name,isP and "ply" or "mob",d,C.AttHBRange+C.PlrHBRange))
+            warn(string.format("[Sakura] %s ATK %s SKIP - out of range (%.1f > %.1f)",
+                source,inst.Name,d,C.AttHBRange+C.PlrHBRange))
         end
         return
     end
-    -- Auto-feint if user is swinging
+    -- Auto-feint check
     if C.AutoFeint and LP.Character then
         local userSw=LP.Character:GetAttribute("SwingCommitted")==true
         local userPW=LP.Character:GetAttribute("ParryWindow")==true
@@ -260,7 +347,7 @@ local function handleAttack(inst, source, len)
             S.LF=now
             S.FeintCount=S.FeintCount+1
             fireMouse(C.FB,0.03)
-            if C.Dbg then warn(string.format("[Sakura] AUTO FEINT (%s attack, user swinging)",inst.Name)) end
+            if C.Dbg then warn(string.format("[Sakura] FEINT (%s attack, user mid-swing)",inst.Name)) end
         end
     end
     local ping=(C.PingComp and getPing())or 0
@@ -272,7 +359,7 @@ local function handleAttack(inst, source, len)
     else
         delay=math.max(0.05,(C.BaseDelayMs-ping/2)/1000)
     end
-    table.insert(S.PendP,{unit=inst,hitAt=now+delay,tickAt=now,source=source})
+    table.insert(S.PendP,{unit=inst,hitAt=now+delay,tickAt=now,source=source,recheck=C.RecheckAtFire})
     if C.Dbg then
         warn(string.format("[Sakura] %s ATK %s (%s) → parry +%.0fms",
             source,inst.Name,isP and "ply" or "mob",delay*1000))
@@ -296,63 +383,76 @@ local function isAtkAnim(n)
     return false
 end
 
--- Hook AttackAnim remote (server→client when any player attacks)
+local function findAttacker(args)
+    for _,a in ipairs(args)do
+        if typeof(a)=="Instance" then
+            if a:IsA("Player") then
+                if a~=LP and a.Character then return a.Character end
+            elseif a:IsA("Model") and not isLoc(a) then
+                if a:FindFirstChildOfClass("Humanoid") then return a end
+            elseif a:IsA("Humanoid") then
+                if a.Parent and not isLoc(a.Parent) then return a.Parent end
+            end
+        end
+    end
+    return nil
+end
+
 local function hookAttackAnim()
     if not C.AttackAnimHook then return end
     local base=RS:FindFirstChild("Remotes")
     local glb=base and base:FindFirstChild("Global")
     local cmb=glb and glb:FindFirstChild("Combat")
-    local rem=cmb and cmb:FindFirstChild("AttackAnim")
-    if not rem or not rem:IsA("RemoteEvent") then
-        if C.Dbg then warn("[Sakura] AttackAnim remote not found") end
-        return
+    if not cmb then return end
+    -- AttackAnim
+    local rem=cmb:FindFirstChild("AttackAnim")
+    if rem and rem:IsA("RemoteEvent") then
+        S.AttackAnimHooked=true
+        if C.Dbg then warn("[Sakura] AttackAnim hooked") end
+        table.insert(S.Conns,rem.OnClientEvent:Connect(function(...)
+            local args={...}
+            if C.Dbg and S.Atk<3 then
+                local parts={}
+                for i=1,select("#",...)do
+                    local v=select(i,...)
+                    if typeof(v)=="Instance" then parts[i]=v.ClassName..":"..v:GetFullName()
+                    elseif typeof(v)=="table" then
+                        local tk={} local c=0
+                        for k,vv in pairs(v)do c=c+1 if c>5 then break end
+                            if typeof(vv)=="Instance" then tk[#tk+1]=tostring(k).."="..vv:GetFullName()
+                            else tk[#tk+1]=tostring(k).."="..tostring(vv) end end
+                        parts[i]="{"..table.concat(tk,",").."}"
+                    else parts[i]=typeof(v)..":"..tostring(v) end
+                end
+                warn("[Sakura] AttackAnim args: "..table.concat(parts," | "))
+            end
+            local att=findAttacker(args)
+            if att then handleAttack(att,"Remote",0.45) end
+        end))
     end
-    S.AttackAnimHooked=true
-    if C.Dbg then warn("[Sakura] AttackAnim remote hooked") end
-    local conn=rem.OnClientEvent:Connect(function(...)
-        local args={...}
-        if C.Dbg then
-            local parts={}
-            for i=1,select("#",...)do
-                local v=select(i,...)
-                if typeof(v)=="Instance" then
-                    parts[i]=v.ClassName..":"..v:GetFullName()
-                elseif typeof(v)=="table" then
-                    local tk={}
-                    local c=0
-                    for k,vv in pairs(v)do
-                        c=c+1
-                        if c>5 then break end
-                        if typeof(vv)=="Instance" then
-                            tk[#tk+1]=tostring(k).."="..vv:GetFullName()
-                        else
-                            tk[#tk+1]=tostring(k).."="..tostring(vv)
-                        end
-                    end
-                    parts[i]="{"..table.concat(tk,",").."}"
-                else
-                    parts[i]=typeof(v)..":"..tostring(v)
+    -- VFX (also fires on attack)
+    local vfx=cmb:FindFirstChild("VFX")
+    if vfx and vfx:IsA("RemoteEvent") then
+        S.VfxHooked=true
+        if C.Dbg then warn("[Sakura] VFX hooked") end
+        table.insert(S.Conns,vfx.OnClientEvent:Connect(function(...)
+            local args={...}
+            if C.Dbg and S.Atk<3 then
+                local info={}
+                for i=1,math.min(select("#",...),3)do
+                    local v=select(i,...)
+                    if typeof(v)=="Instance" then info[i]=v.ClassName..":"..v:GetFullName()
+                    else info[i]=tostring(v) end
                 end
+                warn("[Sakura] VFX args: "..table.concat(info," | "))
             end
-            warn("[Sakura] AttackAnim args: "..table.concat(parts," | "))
-        end
-        local attacker
-        for _,a in ipairs(args)do
-            if typeof(a)=="Instance" then
-                if a:IsA("Player") then
-                    if a~=LP and a.Character then attacker=a.Character break end
-                elseif a:IsA("Model") and not isLoc(a) then
-                    if a:FindFirstChildOfClass("Humanoid") then attacker=a break end
-                elseif a:IsA("Humanoid") then
-                    if a.Parent and not isLoc(a.Parent) then attacker=a.Parent break end
-                end
-            end
-        end
-        if attacker then
-            handleAttack(attacker,"Remote",0.45)
-        end
-    end)
-    S.Conns[#S.Conns+1]=conn
+        end))
+    end
+    -- AfterImage
+    local ai=cmb:FindFirstChild("AfterImage")
+    if ai and ai:IsA("RemoteEvent") then
+        S.AfterImgHooked=true
+    end
 end
 
 local function observe(m,h)
@@ -366,7 +466,6 @@ local function observe(m,h)
             if isLoc(m) then return end
             local isP=P:GetPlayerFromCharacter(m)~=nil
             if isP then
-                -- Player: generic animation fallback (name is "Animation")
                 if not C.PlayerAnimDetect then return end
                 if tr.Looped then return end
                 local pv=0
@@ -376,7 +475,6 @@ local function observe(m,h)
                 if len<0.15 or len>3.0 then return end
                 handleAttack(m,"AnimFallback",len)
             else
-                -- NPC: name-based filter
                 local a=tr.Animation
                 local n=(a and a.Name)or""
                 if not isAtkAnim(n) then return end
@@ -468,9 +566,19 @@ table.insert(S.Conns,R.Heartbeat:Connect(function(dt)
         if not p.unit or not p.unit.Parent or t-p.tickAt>3 then
             table.remove(S.PendP,i)
         elseif t>=p.hitAt then
+            -- Recheck at fire time
+            if p.recheck and p.unit.Parent then
+                if not facingCheck(p.unit) then
+                    S.RecheckSkip=S.RecheckSkip+1
+                    if C.Dbg then warn(string.format("[Sakura] SKIP parry at fire: %s turned away",p.unit.Name)) end
+                    table.remove(S.PendP,i)
+                    goto continue
+                end
+            end
             fireParryNow()
             table.remove(S.PendP,i)
         end
+        ::continue::
     end
     for i=#S.PendD,1,-1 do
         local p=S.PendD[i]
@@ -628,7 +736,7 @@ local function buildGUI()
     local main=Instance.new("Frame",sg)
     main.AnchorPoint=Vector2.new(0.5,0.5)
     main.Position=UDim2.new(0.5,0,0.5,0)
-    main.Size=UDim2.new(0,720,0,540)
+    main.Size=UDim2.new(0,720,0,560)
     main.BackgroundColor3=Color3.fromRGB(15,10,20)
     main.BackgroundTransparency=0.04
     main.BorderSizePixel=0
@@ -659,8 +767,8 @@ local function buildGUI()
     bT.TextColor3=Color3.fromRGB(255,225,235)
     bT.TextXAlignment=Enum.TextXAlignment.Left bT.Font=Enum.Font.GothamBold bT.TextSize=15 bT.ZIndex=6
     local bS=Instance.new("TextLabel",hdr)
-    bS.Size=UDim2.new(0,320,0,14) bS.Position=UDim2.new(0,62,0,31)
-    bS.BackgroundTransparency=1 bS.Text="v4.1  •  PARRY + PLAYERS + FEINT"
+    bS.Size=UDim2.new(0,340,0,14) bS.Position=UDim2.new(0,62,0,31)
+    bS.BackgroundTransparency=1 bS.Text="v4.2  •  FACING + LOS + PLAYERS"
     bS.TextColor3=Color3.fromRGB(170,150,185)
     bS.TextXAlignment=Enum.TextXAlignment.Left bS.Font=Enum.Font.Gotham bS.TextSize=9 bS.ZIndex=6
     local statL=Instance.new("TextLabel",hdr)
@@ -822,7 +930,7 @@ local function buildGUI()
     addT(pc,"Parry Mobs","PMob")
     addT(pc,"Ping Compensation","PingComp")
     addT(pc,"Use Remote Fallback","UseRemoteFallback")
-    addT(pc,"Auto Feint on M1 (when attacked)","AutoFeint")
+    addT(pc,"Auto Feint on M1","AutoFeint")
     addT(pc,"Player Anim Detection","PlayerAnimDetect")
     addT(pc,"Hook AttackAnim Remote","AttackAnimHook")
     addS(pc,"Parry CD (s)","ParryCD",0.5,2,0.05,function(v) return string.format("%.2f",v) end)
@@ -834,13 +942,18 @@ local function buildGUI()
     addT(dc,"Dash Cancel via M2","DCancelOn")
     addS(dc,"Dodge CD (s)","DCD",0.5,3,0.05,function(v) return string.format("%.2f",v) end)
     addS(dc,"Dodge Delay (ms)","DDelayMs",100,400,10,function(v) return string.format("%.0f",v) end)
-    local hb=card(pages["Hitbox"],"Hitbox Visualization")
+    local hb=card(pages["Hitbox"],"Hitbox Detection")
     addT(hb,"Show Hitboxes","ShowHB")
-    addS(hb,"Attack HB Radius (studs)","AttHBRange",3,30,1,function(v) return string.format("%.0f",v) end)
-    addS(hb,"Your HB Radius (studs)","PlrHBRange",1,15,0.5,function(v) return string.format("%.1f",v) end)
+    addT(hb,"Require Attacker Facing","UseFacingCheck")-- will be mapped below
+    addT(hb,"Line of Sight Check","UseLOS")
+    addT(hb,"Recheck at Fire Time","RecheckAtFire")
+    addT(hb,"Watch Attack Parts (diag)","WatchParts")
+    addS(hb,"Attack HB Radius","AttHBRange",3,40,1,function(v) return string.format("%.0f",v) end)
+    addS(hb,"Your HB Radius","PlrHBRange",1,15,0.5,function(v) return string.format("%.1f",v) end)
+    addS(hb,"Facing Dot Threshold","FaceDot",-0.5,0.8,0.05,function(v) return string.format("%.2f",v) end)
     local info=Instance.new("TextLabel",hb)
-    info.Size=UDim2.new(1,0,0,60) info.BackgroundTransparency=1
-    info.Text="Green sphere = your hitbox\nRed sphere = attacker hitbox (visible during swing)\nParry fires when both overlap"
+    info.Size=UDim2.new(1,0,0,80) info.BackgroundTransparency=1
+    info.Text="Green sphere = your hitbox\nRed sphere = attacker hitbox\n\nFacing dot: 0.0 = attacker must face you (front half)\nHigher = stricter cone (0.5 = narrow)\nLower = looser (negative = allow behind)"
     info.TextColor3=Color3.fromRGB(200,190,210) info.Font=Enum.Font.Gotham info.TextSize=11
     info.TextWrapped=true info.TextXAlignment=Enum.TextXAlignment.Left addR(hb,info)
     local ep=card(pages["ESP"],"ESP")
@@ -855,22 +968,22 @@ local function buildGUI()
     addT(cp,"Katana Intro","IntroOn")
     local info2=Instance.new("TextLabel",cont)
     info2.Size=UDim2.new(1,-260,0,20) info2.Position=UDim2.new(0,0,1,-26)
-    info2.BackgroundTransparency=1 info2.Text="RightShift hide | K status | TestVIM/TestRemote/TestPlayerDetect"
+    info2.BackgroundTransparency=1 info2.Text="RightShift hide | K status"
     info2.TextColor3=Color3.fromRGB(150,140,170) info2.Font=Enum.Font.Gotham info2.TextSize=10
     info2.TextXAlignment=Enum.TextXAlignment.Left info2.ZIndex=5
     local min=false
     closeB.MouseButton1Click:Connect(function() main.Visible=false end)
     minB.MouseButton1Click:Connect(function()
         min=not min
-        main.Size=min and UDim2.new(0,720,0,60)or UDim2.new(0,720,0,540)
+        main.Size=min and UDim2.new(0,720,0,60)or UDim2.new(0,720,0,560)
         cont.Visible=not min tb.Visible=not min
     end)
     task.spawn(function()
         while S.Run do
             task.wait(0.4)
             if not S.Run then break end
-            statL.Text=string.format("Parry:%d Perf:%d Atk:%d Feint:%d",
-                S.Stats.parries,S.Stats.perfect,S.Atk,S.FeintCount)
+            statL.Text=string.format("Parry:%d Perf:%d Atk:%d F:%d L:%d",
+                S.Stats.parries,S.Stats.perfect,S.Atk,S.FaceSkip,S.LOSSkip)
         end
     end)
     katanaIntro(sg,main)
@@ -889,14 +1002,16 @@ table.insert(S.Conns,U.InputBegan:Connect(function(inp,gp)
     elseif inp.KeyCode==Enum.KeyCode.RightShift then
         if S.Main then S.Main.Visible=not S.Main.Visible end
     elseif inp.KeyCode==Enum.KeyCode.K then
-        print(string.format("[Sakura v4.1] Ping=%.0f Parries=%d Perfect=%d Dodge=%d Feints=%d",
-            getPing(),S.Stats.parries,S.Stats.perfect,S.Stats.dodges,S.FeintCount))
+        print(string.format("[Sakura v4.2] Ping=%.0f Parries=%d Perfect=%d Feints=%d",
+            getPing(),S.Stats.parries,S.Stats.perfect,S.FeintCount))
         print(string.format("[Sakura] Atk=%d FireOK=%d FireFail=%d OverlapMiss=%d",
             S.Atk,S.FireOK,S.FireFail,S.OverlapMiss))
-        print(string.format("[Sakura] AttackAnim hooked=%s | VIM err=%s | Rem err=%s",
-            tostring(S.AttackAnimHooked),tostring(S.LastVimErr),tostring(S.LastRemErr)))
-        print(string.format("[Sakura] HB attack=%d player=%d total=%.1f",
-            C.AttHBRange,C.PlrHBRange,C.AttHBRange+C.PlrHBRange))
+        print(string.format("[Sakura] SKIPs: Face=%d LOS=%d Recheck=%d",
+            S.FaceSkip,S.LOSSkip,S.RecheckSkip))
+        print(string.format("[Sakura] Hooks: AttackAnim=%s VFX=%s AfterImage=%s",
+            tostring(S.AttackAnimHooked),tostring(S.VfxHooked),tostring(S.AfterImgHooked)))
+        print(string.format("[Sakura] HB: attack=%d player=%d total=%.1f faceDot=%.2f LOS=%s",
+            C.AttHBRange,C.PlrHBRange,C.AttHBRange+C.PlrHBRange,C.FaceDot,tostring(C.UseLOS)))
     end
 end))
 
@@ -910,6 +1025,7 @@ local function cleanup()
     S.AnimObs={}
     for u in pairs(S.ESP) do rmESP(u) end
     removeAllHB()
+    if S.PartWatcher then pcall(function() S.PartWatcher:Disconnect() end) S.PartWatcher=nil end
     if gui then gui:Destroy() end
 end
 
@@ -921,7 +1037,7 @@ _G.ProjectSakura={
     TestVIM=function()
         local b=LP:GetAttribute("Stat_Parries") or 0
         local ok,err=pcall(function() VI:SendKeyEvent(true,Enum.KeyCode.F,false,game) end)
-        print("[TestVIM] SendKeyEvent:",ok,err or"")
+        print("[TestVIM]",ok,err or"")
         task.delay(0.04,function() pcall(function() VI:SendKeyEvent(false,Enum.KeyCode.F,false,game) end) end)
         task.delay(0.4,function()
             local a=LP:GetAttribute("Stat_Parries") or 0
@@ -931,29 +1047,28 @@ _G.ProjectSakura={
     TestRemote=function()
         local b=LP:GetAttribute("Stat_Parries") or 0
         local ok=fireBlockRem()
-        print("[TestRemote] fireBlockRem:",ok,S.LastRemErr or"")
+        print("[TestRemote]",ok,S.LastRemErr or"")
         task.delay(0.4,function()
             local a=LP:GetAttribute("Stat_Parries") or 0
             print(string.format("[TestRemote] %d → %d %s",b,a,a>b and"✅"or"❌"))
         end)
     end,
-    -- Force a fake player attack to test detection
     TestPlayerDetect=function()
-        print("[TestPlayerDetect] Looking for nearby players...")
         local found=0
         for p,ch in pairs(S.Units.list) do
             if P:GetPlayerFromCharacter(p) then
                 found=found+1
-                print(string.format("  Player: %s dist=%.1f",
-                    p.Name,(p:FindFirstChild("HumanoidRootPart").Position-S.HRP.Position).Magnitude))
-                -- Force a handleAttack call
+                local hrp=p:FindFirstChild("HumanoidRootPart")
+                local d=hrp and (hrp.Position-S.HRP.Position).Magnitude or -1
+                local dot=hrp and hrp.CFrame.LookVector:Dot((S.HRP.Position-hrp.Position).Unit) or -1
+                print(string.format("  Player: %s dist=%.1f facingDot=%.2f",
+                    p.Name,d,dot))
                 handleAttack(p,"Test",0.45)
             end
         end
         print("[TestPlayerDetect] Triggered on",found,"players")
     end,
     DumpPlayerAnims=function()
-        -- List all anims currently playing on nearby players
         for p,ch in pairs(S.Units.list) do
             if P:GetPlayerFromCharacter(p) then
                 local an=ch:FindFirstChildOfClass("Animator") or ch:FindFirstChildWhichIsA("Animator")
@@ -961,19 +1076,38 @@ _G.ProjectSakura={
                     print("[Anims]",p.Name)
                     for _,tr in ipairs(an:GetPlayingAnimationTracks()) do
                         local a=tr.Animation
-                        print(string.format("  name=%s id=%s prio=%s len=%.2f loop=%s",
-                            a and a.Name or"?", a and a.AnimationId or"?",
-                            tostring(tr.Priority and tr.Priority.Name or"?"),
+                        print(string.format("  name=%s prio=%s len=%.2f loop=%s",
+                            a and a.Name or"?", tostring(tr.Priority and tr.Priority.Name or"?"),
                             tr.Length or 0, tostring(tr.Looped)))
                     end
                 end
             end
         end
     end,
+    -- Diagnostic: what's the current facing / LOS state to nearby attackers?
+    DumpFacing=function()
+        print("[DumpFacing]")
+        for u,h in pairs(S.Units.list) do
+            local hrp=u:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local toPlayer=S.HRP.Position-hrp.Position
+                local d=toPlayer.Magnitude
+                local dot=hrp.CFrame.LookVector:Dot(toPlayer.Unit)
+                local isP=P:GetPlayerFromCharacter(u)~=nil
+                print(string.format("  %s (%s) dist=%.1f dot=%.2f facing=%s LOS=%s inRange=%s",
+                    u.Name,isP and"ply"or"mob",d,dot,
+                    facingCheck(u) and"✅"or"❌",
+                    losCheck(u) and"✅"or"❌",
+                    isOverlap(u) and"✅"or"❌"))
+            end
+        end
+    end,
 }
 
-print("[Project Sakura] v4.1 loaded")
-print("[Project Sakura] AttackAnim hooked:",S.AttackAnimHooked)
-print("[Project Sakura] Test: TestVIM / TestRemote / TestPlayerDetect / DumpPlayerAnims")
-print("[Project Sakura] Press K for status")
-notify("Sakura v4.1 — player detection + auto feint")
+print("[Project Sakura] v4.2 loaded")
+print(string.format("[Project Sakura] AttackAnim=%s VFX=%s AfterImage=%s",
+    tostring(S.AttackAnimHooked),tostring(S.VfxHooked),tostring(S.AfterImgHooked)))
+print("[Project Sakura] Facing=%.2f LOS=%s AttHB=%d PlrHB=%d",
+    C.FaceDot,tostring(C.UseLOS),C.AttHBRange,C.PlrHBRange)
+print("[Project Sakura] Tests: TestVIM / TestRemote / TestPlayerDetect / DumpFacing / DumpPlayerAnims")
+notify("Sakura v4.2 — facing + LOS + player detection")
