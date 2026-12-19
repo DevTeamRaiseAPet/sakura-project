@@ -1,7 +1,4 @@
--- Project Sakura v2.0 — Multi-Game Hub (Pixel Grounds Edition)
--- Auto game detection, parry cooldown enforcement, katana slice intro, fixed button clicks
--- ESP: left vertical HP bar green->yellow->red + overhead Name / Lv / HP
-
+-- Project Sakura v2.1 — Pixel Grounds + multi-signal detection
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
@@ -10,6 +7,7 @@ local UIS = game:GetService("UserInputService")
 local Tween = game:GetService("TweenService")
 local Http = game:GetService("HttpService")
 local RepStorage = game:GetService("ReplicatedStorage")
+local Stats = game:GetService("Stats")
 local LP = Players.LocalPlayer
 local PGui = LP:WaitForChild("PlayerGui")
 
@@ -17,39 +15,16 @@ local PGui = LP:WaitForChild("PlayerGui")
 -- GAME DETECTION
 -- ============================================================
 local GAME_PROFILES = {
-    pixelgrounds = {
-        name = "Pixel Grounds",
-        parryCooldown = 1.1,
-        match = function()
-            local n = game.Name:lower()
-            if n:find("pixel") and n:find("ground") then return true end
-            return false
-        end,
-    },
-    linkstart = {
-        name = "Link Start",
-        parryCooldown = 0,
-        match = function()
-            local n = game.Name:lower()
-            return n:find("link") and n:find("start")
-        end,
-    },
-    deepwoken = {
-        name = "Deepwoken",
-        parryCooldown = 0,
-        match = function()
-            local n = game.Name:lower()
-            return n:find("deepwoken")
-        end,
-    },
+    pixelgrounds = { name="Pixel Grounds", parryCooldown=1.1, pingComp=true,
+        match=function() local n=game.Name:lower(); return n:find("pixel") and n:find("ground") end },
+    linkstart = { name="Link Start", parryCooldown=0, pingComp=false,
+        match=function() local n=game.Name:lower(); return n:find("link") and n:find("start") end },
+    deepwoken = { name="Deepwoken", parryCooldown=0, pingComp=true,
+        match=function() local n=game.Name:lower(); return n:find("deepwoken") end },
 }
-
-local ActiveGameId, ActiveGame = "generic", { name = "Generic", parryCooldown = 0 }
+local ActiveGameId, ActiveGame = "generic", { name="Generic", parryCooldown=0, pingComp=false }
 for id, profile in pairs(GAME_PROFILES) do
-    if profile.match and profile.match() then
-        ActiveGameId, ActiveGame = id, profile
-        break
-    end
+    if profile.match and profile.match() then ActiveGameId, ActiveGame = id, profile; break end
 end
 
 -- ============================================================
@@ -61,12 +36,15 @@ local C = {
     ParryEnabled = false, ParryKey = Enum.KeyCode.F, ParryDistance = 30,
     ParryHitRatio = 0.65, ParryLeadTime = 0.08, ParryTapTime = 0.035,
     ParryFallback = 0.34, ParryDebounce = 0.035, ParryAggressive = false,
+    PingComp = ActiveGame.pingComp,
+    UseClientEffect = true, UseThrown = true,
     FaintEnabled = false, FaintBtn = Enum.UserInputType.MouseButton2, FaintDelay = 0.12,
     DodgeEnabled = false, DodgeKey = Enum.KeyCode.Q, DodgeThreshold = 0.28,
     DodgeCooldown = 0.55, DodgeSpeed = 40,
     DodgeCancelEnabled = false, DodgeCancelKey = Enum.KeyCode.Q, DodgeCancelWindow = 0.15,
     ESPEnabled = true, ESPShowName = true, ESPShowLvl = true, ESPShowHP = true,
-    ESPShowDist = true, ESPMaxDistance = 300, ESPColor = Color3.fromRGB(255,255,255),
+    ESPShowDist = true, ESPShowPing = true, ESPShowDanger = true,
+    ESPMaxDistance = 300, ESPColor = Color3.fromRGB(255,255,255),
     APMode = "Anim", APBreakerEnabled = false, APBreakerInterval = 0.06, APBreakerKey = Enum.KeyCode.G,
     APNukeEnabled = false, APNukeBurst = 6, APNukeInterval = 0.025, APNukeCycle = 0.8,
     APDistance = 35, FakeAnimWeight = 0.05, FakeAnimMinHold = 0.35, FakeAnimMaxHold = 1.5,
@@ -79,32 +57,54 @@ for k,v in pairs(C) do D[k]=v end
 local S = {
     Char=nil, HRP=nil, Hum=nil, Anim=nil, LastParry=0, LastDodge=0, LastFaint=0,
     LastAPBreak=0, LastNukeCycle=0, InCount=0, InStart=0, ESP={}, Conns={}, Running=true,
-    FPS=60, Frames=0, Locked=nil, GUI=nil, Main=nil, KeyDown=false,
+    FPS=60, Frames=0, Locked=nil, GUI=nil, Main=nil, KeyDown=false, Busy=false,
+    PingCache=0, PingCacheAt=0,
 }
 local Units = { list={}, lastScan=0 }
 local Obs, Tracks, AttrActive = {}, {}, {}
 local CFG_FILE = "project_sakura_config.json"
-local VERSION = "2.0"
+local VERSION = "2.1"
 
 local GAMES_DISPLAY = {
-    {"Link Start", ActiveGameId == "linkstart" and "Detected" or "Supported"},
-    {"Pixel Grounds", ActiveGameId == "pixelgrounds" and "Detected • 1.1s CD" or "Supported • 1.1s CD"},
+    {"Link Start", ActiveGameId=="linkstart" and "Detected" or "Supported"},
+    {"Pixel Grounds", ActiveGameId=="pixelgrounds" and "Detected • 1.1s CD" or "Supported • 1.1s CD"},
     {"Deepwoken", "Timing compatible"},
 }
 local NOTES = {
-    "v2.0 — Auto game detection (Pixel Grounds 1.1s parry CD)",
-    "v2.0 — Katana slice intro animation",
-    "v2.0 — Fixed GUI button clicks",
-    "v2.0 — Press K to print parry cooldown status",
-    "v2.0 — Parry cooldown indicator in session panel",
-    "v1.9 — Home tab, player parry fix, ESP HP bars",
-    "v1.8 — Right-click feint, hit-timed parry",
+    "v2.1 — Multi-pending attacks per unit (combo support)",
+    "v2.1 — ClientEffect + Thrown hooks (auto-detected)",
+    "v2.1 — Ping compensation (Data Ping / 2)",
+    "v2.1 — Tighter attack filter (looped, long, fast-mover skipped)",
+    "v2.1 — Status.Busy prevents multi-part double parry",
+    "v2.1 — ESP shows Ping / Danger / CharacterName attributes",
+    "v2.1 — Intro UIScale safety (buttons always work)",
+    "v2.0 — Pixel Grounds 1.1s cooldown, katana intro, game detection",
 }
 
 local function log(...) if C.Debug then warn("[Sakura]", ...) end end
 local function now() return tick() end
+
 local function getParryCooldown()
     return math.max(ActiveGame.parryCooldown or 0, C.ParryDebounce)
+end
+
+local function pingDelay()
+    local t = now()
+    if t - S.PingCacheAt < 1 then return S.PingCache end
+    S.PingCacheAt = t
+    local ok, val = pcall(function()
+        local n = Stats:FindFirstChild("Network")
+        local ss = n and n:FindFirstChild("ServerStatsItem")
+        local dp = ss and ss:FindFirstChild("Data Ping")
+        if dp then return dp:GetValue() / 1000 / 2 end
+        return 0
+    end)
+    S.PingCache = (ok and val) or 0
+    return S.PingCache
+end
+
+local function effectiveLead()
+    return C.ParryLeadTime + (C.PingComp and pingDelay() or 0)
 end
 
 -- ============================================================
@@ -115,15 +115,12 @@ local function bindChar(ch)
     S.HRP = ch:WaitForChild("HumanoidRootPart", 5)
     S.Hum = ch:WaitForChild("Humanoid", 5)
     S.Anim = S.Hum and S.Hum:FindFirstChildOfClass("Animator")
-    if S.Hum and not S.Anim then
-        S.Anim = Instance.new("Animator"); S.Anim.Parent = S.Hum
-    end
+    if S.Hum and not S.Anim then S.Anim = Instance.new("Animator"); S.Anim.Parent = S.Hum end
 end
 if LP.Character then bindChar(LP.Character) end
 LP.CharacterAdded:Connect(function(ch)
-    bindChar(ch)
-    Units.list[ch] = nil; Tracks[ch] = nil
-    if Obs[ch] then pcall(function() Obs[ch]:Disconnect() end); Obs[ch] = nil end
+    bindChar(ch); Units.list[ch]=nil; Tracks[ch]=nil
+    if Obs[ch] then pcall(function() Obs[ch]:Disconnect() end); Obs[ch]=nil end
 end)
 
 local function getLocalAnim()
@@ -208,6 +205,7 @@ local function apKeyDangerous()
 end
 
 local function fireParryTap()
+    if S.Busy then return false end
     local t=now()
     local cd = getParryCooldown()
     if t-S.LastParry < cd then return false end
@@ -229,8 +227,15 @@ local function fireParryTap()
     return true
 end
 
+local function fireParryAfter(duration)
+    S.Busy = true
+    task.wait(duration)
+    fireParryTap()
+    S.Busy = false
+end
+
 -- ============================================================
--- ATTACK DETECTION (priority + distance + one-per-unit)
+-- ATTACK DETECTION
 -- ============================================================
 local EXCL = {
     "roll","cancel","crouch","slide","freefall","jump","land","idle","walk","run","sprint",
@@ -260,23 +265,26 @@ local function isLocal(m)
     return ch and (m==ch or m:IsDescendantOf(ch))
 end
 
+-- Multi-pending: Tracks[model] = array of {track, hitAt, done, name, created}
 local function regTrack(model, track, name, elapsed)
     if isLocal(model) then return end
-    local by = Tracks[model]
-    if by then
-        for _, info in pairs(by) do
-            if not info.done then return end
-        end
-    end
     local len=0; pcall(function() len=track.Length end)
     local spd=1; pcall(function() spd=track.Speed or 1 end)
     if not spd or spd<=0.05 then spd=1 end
     local dur = (len and len>0.04) and (len/spd) or C.ParryFallback
+    if dur > 3.0 then return end  -- skip long animations (idle loops, cutscenes)
     local rem = dur*C.ParryHitRatio - (elapsed or 0)
-    if rem < -0.25 then return end
+    if rem < -0.25 or rem > 2.0 then return end  -- too past or too far in future
     local hitAt = now()+rem
-    if not by then by={}; Tracks[model]=by end
-    by[track]={hitAt=hitAt,done=false,name=name,created=now(),track=track}
+    local list = Tracks[model]
+    if not list then list={}; Tracks[model]=list end
+    for _, info in ipairs(list) do
+        if info.track == track and not info.done then
+            info.hitAt = hitAt
+            return
+        end
+    end
+    table.insert(list, {track=track, hitAt=hitAt, done=false, name=name, created=now()})
     log("attack",model.Name,name,string.format("%.2fs",rem))
 end
 
@@ -290,11 +298,22 @@ local function observe(model, hum)
         local name=(a and a.Name) or tr.Name or ""
         if name=="" then return end
         if excluded(name) then return end
-        local prio=nil; pcall(function() prio=tr.Priority end)
-        if not prio or prio<Enum.AnimationPriority.Action then return end
+        local looped = false
+        pcall(function() looped = tr.Looped end)
+        if looped then return end  -- loops are idle/emotes, not attacks
+        local prioVal = 0
+        pcall(function()
+            local p = tr.Priority
+            if p then prioVal = p.Value end
+        end)
+        if prioVal < Enum.AnimationPriority.Action.Value then return end
         if S.HRP and S.HRP.Parent then
             local root=model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")
-            if root and (root.Position-S.HRP.Position).Magnitude>C.ParryDistance then return end
+            if not root then return end
+            if (root.Position-S.HRP.Position).Magnitude > C.ParryDistance then return end
+            -- Fast-moving units aren't mid-attack (usually root-locked)
+            local vel = root.AssemblyLinearVelocity
+            if vel and vel.Magnitude > 25 then return end
         end
         local plr=Players:GetPlayerFromCharacter(model)
         if not plr and not isAtkName(name) then return end
@@ -353,6 +372,57 @@ end
 for _,p in ipairs(Players:GetPlayers()) do attachPlr(p) end
 Players.PlayerAdded:Connect(attachPlr)
 
+-- ============================================================
+-- CLIENTEFFECT HOOK (Deepwoken-style; auto-detects)
+-- ============================================================
+local ClientEffectHooked = false
+local function setupClientEffect()
+    if not C.UseClientEffect then return end
+    local req = RepStorage:FindFirstChild("Requests")
+    local ce = req and req:FindFirstChild("ClientEffect")
+    if not ce or not ce:IsA("RemoteEvent") then return end
+    ClientEffectHooked = true
+    table.insert(S.Conns, ce.OnClientEvent:Connect(function(effectName, effectData)
+        if not C.ParryEnabled or type(effectData) ~= "table" then return end
+        local char = effectData.Character
+        if char == S.Char then
+            -- Self-targeted effect: attack about to hit us
+            local time = tonumber(effectData.Time) or 0
+            local window = tonumber(effectData.Window) or 0
+            local wait = math.max(0, time - window)
+            if wait > 0 then fireParryAfter(wait) else fireParryTap() end
+        end
+    end))
+    log("ClientEffect hooked")
+end
+
+-- ============================================================
+-- THROWN PROJECTILE HOOK (auto-detects)
+-- ============================================================
+local ThrownHooked = false
+local function setupThrown()
+    if not C.UseThrown then return end
+    local thrown = Workspace:FindFirstChild("Thrown")
+    if not thrown then return end
+    ThrownHooked = true
+    table.insert(S.Conns, thrown.ChildAdded:Connect(function(obj)
+        if not C.ParryEnabled then return end
+        task.spawn(function()
+            local start = tick()
+            while obj.Parent and tick() - start < 5 do
+                if not S.HRP then task.wait(0.02); continue end
+                local dist = (S.HRP.Position - obj.Position).Magnitude
+                if dist <= C.ParryDistance then
+                    fireParryTap()
+                    return
+                end
+                task.wait(0.01)
+            end
+        end)
+    end))
+    log("Thrown hooked")
+end
+
 local function hasAttr(u)
     if not u or not u.Parent or isLocal(u) then return false end
     if u:GetAttribute("Deathblow")==true or u:GetAttribute("Telegraph")==true
@@ -366,8 +436,8 @@ local function hasAttr(u)
 end
 
 local function hasPending(u)
-    local by=Tracks[u]; if not by then return false end
-    for _,info in pairs(by) do
+    local list=Tracks[u]; if not list then return false end
+    for _,info in ipairs(list) do
         if not info.done and (info.hitAt-now())>-0.2 then return true end
     end
     return false
@@ -415,9 +485,10 @@ local function nearestLiving(maxD)
     return best
 end
 
+-- Process attack tracks per unit (multiple pending allowed)
 local function procTracks(t)
     if not S.HRP or not S.HRP.Parent then return end
-    for u,by in pairs(Tracks) do
+    for u, list in pairs(Tracks) do
         if not u.Parent or isLocal(u) then Tracks[u]=nil
         else
             local h=u:FindFirstChildOfClass("Humanoid")
@@ -426,12 +497,25 @@ local function procTracks(t)
                 local r=u:FindFirstChild("HumanoidRootPart") or u:FindFirstChild("Head")
                 local inR = r and (r.Position-S.HRP.Position).Magnitude<=C.ParryDistance
                 if inR then
-                    for tr,info in pairs(by) do
-                        if t-info.created>3.0 then by[tr]=nil
-                        elseif not info.done then
-                            local rem=info.hitAt-t
-                            if rem<-0.16 then info.done=true
-                            elseif rem<=C.ParryLeadTime and fireParryTap() then info.done=true end
+                    local lead = effectiveLead()
+                    -- Sort by hitAt ascending so soonest parries first
+                    table.sort(list, function(a,b) return (a.hitAt or 9e9) < (b.hitAt or 9e9) end)
+                    for _, info in ipairs(list) do
+                        if info.done then
+                            -- skip
+                        elseif t - info.created > 3.0 then
+                            info.done = true
+                        else
+                            local rem = info.hitAt - t
+                            if rem < -0.16 then info.done = true
+                            elseif rem <= lead and fireParryTap() then info.done = true end
+                        end
+                    end
+                    -- Cleanup
+                    for i=#list,1,-1 do
+                        local info = list[i]
+                        if info.done or t - info.created > 5.0 then
+                            table.remove(list, i)
                         end
                     end
                 end
@@ -459,17 +543,15 @@ local function fireDodge()
     if t-S.LastDodge<C.DodgeCooldown then return end
     S.LastDodge=t; sendKey(C.DodgeKey,0.01)
 end
-
 local function fireFaint()
     local t=now()
     if t-S.LastFaint<0.45 then return end
-    S.LastFaint=t
-    sendMouse(C.FaintBtn,0.03)
+    S.LastFaint=t; sendMouse(C.FaintBtn,0.03)
     task.delay(C.FaintDelay,function() fireParryTap() end)
 end
 
 -- ============================================================
--- AP BREAKER
+-- AP BREAKER (same as v2.0)
 -- ============================================================
 local APB = { Anims={}, Seen={}, Tracks={}, Obs={}, Folder=nil, Cursor=0, Conns={} }
 local AP_EX = {"roll","cancel","crouch","slide","freefall","jump","land","idle","walk","run","sprint","swim","climb","emote","gesture","dodge","waterdash","flip","equip","unequip","spawn","respawn"}
@@ -543,9 +625,7 @@ end
 function APB.init()
     apScan()
     task.spawn(function()
-        while S.Running do
-            task.wait(6); if not S.Running then break end; apScan()
-        end
+        while S.Running do task.wait(6); if not S.Running then break end; apScan() end
     end)
 end
 function APB.destroy()
@@ -576,7 +656,7 @@ local function runNuke(t)
 end
 
 -- ============================================================
--- ESP
+-- ESP (with attributes)
 -- ============================================================
 local function hpCol(p) return Color3.fromHSV(math.clamp(p,0,1)*0.33,1,1) end
 local function mkESP(u)
@@ -584,11 +664,11 @@ local function mkESP(u)
     local head=u:FindFirstChild("Head") or u:FindFirstChild("HumanoidRootPart")
     if not h or not head then return end
     local bb=Instance.new("BillboardGui")
-    bb.Size=UDim2.new(0,150,0,68); bb.StudsOffset=Vector3.new(0,3.2,0)
+    bb.Size=UDim2.new(0,180,0,88); bb.StudsOffset=Vector3.new(0,3.5,0)
     bb.AlwaysOnTop=true; bb.Adornee=head; bb.Parent=head
 
     local barBg=Instance.new("Frame")
-    barBg.Size=UDim2.new(0,7,0,46); barBg.Position=UDim2.new(0,2,0.5,-23)
+    barBg.Size=UDim2.new(0,7,0,60); barBg.Position=UDim2.new(0,2,0.5,-30)
     barBg.BackgroundColor3=Color3.fromRGB(24,22,30); barBg.BackgroundTransparency=0.2
     barBg.BorderSizePixel=0; barBg.Parent=bb
     Instance.new("UICorner",barBg).CornerRadius=UDim.new(0,2)
@@ -613,13 +693,15 @@ local function mkESP(u)
     local nL=lbl(0,18,Enum.Font.GothamBold); nL.TextColor3=C.ESPColor
     local lL=lbl(18,16,Enum.Font.GothamMedium); lL.TextColor3=Color3.fromRGB(255,220,230)
     local hL=lbl(34,18,Enum.Font.GothamMedium); hL.TextColor3=Color3.new(1,1,1)
+    local pL=lbl(52,14,Enum.Font.Gotham); pL.TextColor3=Color3.fromRGB(150,180,255)
+    local dL=lbl(66,14,Enum.Font.Gotham); dL.TextColor3=Color3.fromRGB(255,170,100)
 
     local btn=Instance.new("TextButton")
-    btn.Size=UDim2.new(1,0,1,0); btn.BackgroundTransparency=1; btn.Text=""; btn.Parent=bb
+    btn.Size=UDim2.new(1,0,1,0); btn.BackgroundTransparency=1; btn.Text=""; btn.Active=true; btn.Parent=bb
     btn.MouseButton1Click:Connect(function()
         if not isLocal(u) then S.Locked=(S.Locked==u) and nil or u end
     end)
-    return {bb=bb,fill=fill,nL=nL,lL=lL,hL=hL,u=u}
+    return {bb=bb,fill=fill,nL=nL,lL=lL,hL=hL,pL=pL,dL=dL,u=u}
 end
 local function updESP(e)
     local u=e.u; if not u or not u.Parent or isLocal(u) then return end
@@ -627,7 +709,9 @@ local function updESP(e)
     local pct=math.clamp(h.Health/math.max(h.MaxHealth,1),0,1)
     e.fill.Size=UDim2.new(1,0,pct,0); e.fill.BackgroundColor3=hpCol(pct)
     local p=Players:GetPlayerFromCharacter(u)
-    local nm=u.Name
+    local nm=u:GetAttribute("MOB_rich_name") or u.Name
+    local cn=h:GetAttribute("CharacterName")
+    if cn and cn~="" then nm=cn end
     if p and p.DisplayName and p.DisplayName~="" then nm=p.DisplayName end
     e.nL.Text=C.ESPShowName and nm or ""; e.nL.Visible=C.ESPShowName
     local lv=u:GetAttribute("Level") or u:GetAttribute("Lvl") or "?"
@@ -637,6 +721,25 @@ local function updESP(e)
         e.hL.TextColor3=hpCol(pct)
     else e.hL.Text="" end
     e.hL.Visible=C.ESPShowHP
+    if C.ESPShowPing then
+        local ping=u:GetAttribute("AveragePing") or (p and nil)
+        if ping then
+            e.pL.Text="Ping "..tostring(math.floor(ping))
+            e.pL.Visible=true
+        else
+            e.pL.Visible=false
+        end
+    else e.pL.Visible=false end
+    if C.ESPShowDanger then
+        local danger=h:GetAttribute("DangerExpiration")
+        if danger then
+            local left=danger-workspace:GetServerTimeNow()
+            if left>0 then
+                e.dL.Text=string.format("Danger %ds",math.ceil(left))
+                e.dL.Visible=true
+            else e.dL.Visible=false end
+        else e.dL.Visible=false end
+    else e.dL.Visible=false end
 end
 local function rmESP(u)
     local e=S.ESP[u]; if not e then return end
@@ -724,12 +827,10 @@ local function stroke(p,col,tr,th) local s=Instance.new("UIStroke"); s.Color=col
 
 local function playKatanaIntro(sg, main)
     if not C.IntroAnim then return end
-    -- Initial state
     local scale = Instance.new("UIScale")
     scale.Scale = 0
     scale.Parent = main
     
-    -- Blade (diagonal sweep)
     local blade = Instance.new("Frame")
     blade.Size = UDim2.new(0, 0, 0, 6)
     blade.Position = UDim2.new(-0.5, 0, 0.5, 0)
@@ -749,7 +850,6 @@ local function playKatanaIntro(sg, main)
     glow.ZIndex = 999
     glow.Parent = blade
     
-    -- Flash
     local flash = Instance.new("Frame")
     flash.Size = UDim2.new(1, 0, 1, 0)
     flash.BackgroundColor3 = Color3.fromRGB(255, 230, 240)
@@ -759,32 +859,28 @@ local function playKatanaIntro(sg, main)
     flash.Parent = sg
     
     task.spawn(function()
-        -- Phase 1: blade sweep
         Tween:Create(blade, TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
             Size = UDim2.new(2, 0, 0, 6),
         }):Play()
-        
         task.wait(0.22)
-        
-        -- Phase 2: flash
         flash.BackgroundTransparency = 0.1
-        Tween:Create(flash, TweenInfo.new(0.2), {
-            BackgroundTransparency = 1,
-        }):Play()
-        
-        -- Phase 3: GUI reveal (Back ease = snappy pop)
+        Tween:Create(flash, TweenInfo.new(0.2), { BackgroundTransparency = 1 }):Play()
         Tween:Create(scale, TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
             Scale = 1,
         }):Play()
-        
-        -- Phase 4: blade fade
         task.wait(0.15)
         Tween:Create(blade, TweenInfo.new(0.3), { BackgroundTransparency = 1 }):Play()
         Tween:Create(glow, TweenInfo.new(0.3), { BackgroundTransparency = 1 }):Play()
-        
         task.wait(0.4)
         blade:Destroy()
         flash:Destroy()
+        -- SAFETY: force scale = 1 no matter what
+        if scale and scale.Parent then scale.Scale = 1 end
+    end)
+    
+    -- Hard safety at 1.5s
+    task.delay(1.5, function()
+        if scale and scale.Parent then scale.Scale = 1 end
     end)
 end
 
@@ -810,13 +906,11 @@ local function buildGUI()
     bg.Size=UDim2.new(1,0,1,0); bg.BackgroundTransparency=1; bg.Image=C.BgId
     bg.ImageTransparency=C.BgTr; bg.ScaleType=Enum.ScaleType.Crop; bg.ZIndex=0; bg.Parent=main
     corner(bg,16)
-    
     local ov=Instance.new("Frame")
     ov.Size=UDim2.new(1,0,1,0); ov.BackgroundColor3=Color3.fromRGB(10,6,16)
     ov.BackgroundTransparency=0.3; ov.BorderSizePixel=0; ov.ZIndex=1; ov.Parent=main
     corner(ov,16)
 
-    -- Header
     local hdr=Instance.new("Frame")
     hdr.Size=UDim2.new(1,0,0,64); hdr.BackgroundColor3=Color3.fromRGB(18,12,24)
     hdr.BackgroundTransparency=0.22; hdr.BorderSizePixel=0; hdr.ZIndex=4; hdr.Parent=main
@@ -842,14 +936,12 @@ local function buildGUI()
     bS.TextXAlignment=Enum.TextXAlignment.Left; bS.Font=Enum.Font.Gotham; bS.TextSize=9
     bS.ZIndex=6; bS.Parent=hdr
 
-    -- Stat pills
     local stat=Instance.new("Frame")
     stat.Size=UDim2.new(0,260,0,26); stat.Position=UDim2.new(1,-360,0.5,-13)
     stat.BackgroundTransparency=1; stat.ZIndex=6; stat.Parent=hdr
     local sl=Instance.new("UIListLayout",stat)
     sl.FillDirection=Enum.FillDirection.Horizontal; sl.HorizontalAlignment=Enum.HorizontalAlignment.Right
     sl.VerticalAlignment=Enum.VerticalAlignment.Center; sl.Padding=UDim.new(0,6)
-    
     local function pill(txt,col)
         local p=Instance.new("Frame"); p.Size=UDim2.new(0,84,0,24)
         p.BackgroundColor3=Color3.fromRGB(26,18,34); p.BackgroundTransparency=0.15
@@ -860,7 +952,7 @@ local function buildGUI()
     end
     local fpsP=pill("FPS 60")
     local cacheP=pill("CACHE 0",C.Acc2)
-    local cdP=pill("CD 0.0s",Color3.fromRGB(255,190,120))
+    local cdP=pill("CD READY",Color3.fromRGB(255,190,120))
 
     local function wbtn(txt)
         local b=Instance.new("TextButton")
@@ -875,7 +967,6 @@ local function buildGUI()
     local closeB=wbtn("✕"); closeB.Position=UDim2.new(1,-42,0.5,-14)
     local minB=wbtn("—"); minB.Position=UDim2.new(1,-80,0.5,-14)
 
-    -- Drag (only if target is not a button)
     local drag, ds, sp = false, nil, nil
     hdr.InputBegan:Connect(function(inp)
         if inp.UserInputType ~= Enum.UserInputType.MouseButton1 and inp.UserInputType ~= Enum.UserInputType.Touch then return end
@@ -896,7 +987,6 @@ local function buildGUI()
         end
     end)
 
-    -- Sidebar
     local side=Instance.new("Frame")
     side.Size=UDim2.new(0,172,1,-84); side.Position=UDim2.new(0,16,0,74)
     side.BackgroundColor3=Color3.fromRGB(20,14,28); side.BackgroundTransparency=0.22
@@ -910,7 +1000,7 @@ local function buildGUI()
     nl.FillDirection=Enum.FillDirection.Vertical; nl.Padding=UDim.new(0,6); nl.SortOrder=Enum.SortOrder.LayoutOrder
 
     local fStat=Instance.new("TextLabel")
-    fStat.Size=UDim2.new(1,-16,0,74); fStat.Position=UDim2.new(0,8,1,-84)
+    fStat.Size=UDim2.new(1,-16,0,90); fStat.Position=UDim2.new(0,8,1,-100)
     fStat.BackgroundColor3=Color3.fromRGB(28,20,38); fStat.BackgroundTransparency=0.25
     fStat.TextColor3=Color3.fromRGB(190,180,205); fStat.TextXAlignment=Enum.TextXAlignment.Left
     fStat.TextYAlignment=Enum.TextYAlignment.Top; fStat.Font=Enum.Font.Gotham; fStat.TextSize=10
@@ -918,7 +1008,6 @@ local function buildGUI()
     local fPad = Instance.new("UIPadding", fStat)
     fPad.PaddingLeft = UDim.new(0, 8); fPad.PaddingTop = UDim.new(0, 6)
 
-    -- Content area
     local ca=Instance.new("Frame")
     ca.Size=UDim2.new(1,-208,1,-82); ca.Position=UDim2.new(0,200,0,72)
     ca.BackgroundTransparency=1; ca.ZIndex=4; ca.Parent=main
@@ -944,9 +1033,9 @@ local function buildGUI()
     local icons={Home="❀",Combat="⚔",ESP="◈",AP="⚡",Config="⚙"}
     local subs={
         Home="Welcome to Project Sakura",
-        Combat="Precision parry (respects game cooldown)",
-        ESP="Left HP bar + overhead Name/Lv/HP",
-        AP="Auto-parry breaker and nuke tools",
+        Combat="Precision parry with ping compensation",
+        ESP="HP bar + Name/Lv/HP/Ping/Danger",
+        AP="Auto-parry breaker and nuke",
         Config="Keybinds and system settings",
     }
 
@@ -955,7 +1044,7 @@ local function buildGUI()
         pg.Name=tn; pg.Size=UDim2.new(1,0,1,0); pg.BackgroundTransparency=1; pg.BorderSizePixel=0
         pg.ScrollBarThickness=3; pg.ScrollBarImageColor3=C.Acc; pg.ScrollBarImageTransparency=0.25
         pg.CanvasSize=UDim2.new(0,0,0,0); pg.AutomaticCanvasSize=Enum.AutomaticSize.Y
-        pg.Active=true; pg.ScrollingEnabled=true
+        pg.Active=false; pg.ScrollingEnabled=true
         pg.Visible=(i==1); pg.ZIndex=5; pg.Parent=holder; pages[tn]=pg
         local pl=Instance.new("UIListLayout",pg)
         pl.FillDirection=Enum.FillDirection.Vertical; pl.Padding=UDim.new(0,10); pl.SortOrder=Enum.SortOrder.LayoutOrder
@@ -1031,288 +1120,4 @@ local function buildGUI()
         b.Active=true; b.ZIndex=5; corner(b,99)
         local k=Instance.new("Frame",b); k.Size=UDim2.new(0,16,0,16)
         k.Position=C[key] and UDim2.new(1,-19,0.5,-8) or UDim2.new(0,3,0.5,-8)
-        k.BackgroundColor3=Color3.new(1,1,1); k.BorderSizePixel=0; corner(k,99)
-        local function rf()
-            b.BackgroundColor3=C[key] and C.Acc or Color3.fromRGB(52,42,68)
-            k.Position=C[key] and UDim2.new(1,-19,0.5,-8) or UDim2.new(0,3,0.5,-8)
-        end
-        table.insert(refs,rf)
-        b.MouseButton1Click:Connect(function()
-            C[key]=not C[key]; rf(); saveCfg()
-            if C.Debug then print("[Sakura] toggle", key, "=", tostring(C[key])) end
-        end)
-    end
-    local function addSlider(f,label,key,mn,mx,st,fmt)
-        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,48); r.BackgroundTransparency=1; addRow(f,r)
-        local l=Instance.new("TextLabel",r); l.Size=UDim2.new(0.6,0,0,18); l.BackgroundTransparency=1
-        l.Text=label; l.TextColor3=Color3.fromRGB(232,225,240); l.TextXAlignment=Enum.TextXAlignment.Left
-        l.Font=Enum.Font.Gotham; l.TextSize=12
-        local v=Instance.new("TextLabel",r); v.Size=UDim2.new(0,64,0,20); v.Position=UDim2.new(1,-64,0,-1)
-        v.BackgroundColor3=Color3.fromRGB(36,24,48); v.Text=(fmt or tostring)(C[key]); v.TextColor3=C.Acc
-        v.Font=Enum.Font.GothamMedium; v.TextSize=11; corner(v,6)
-        local tr=Instance.new("Frame",r); tr.Size=UDim2.new(1,0,0,5); tr.Position=UDim2.new(0,0,0,30)
-        tr.BackgroundColor3=Color3.fromRGB(52,42,68); tr.BorderSizePixel=0; corner(tr,99)
-        local fl=Instance.new("Frame",tr); local pct=(C[key]-mn)/(mx-mn)
-        fl.Size=UDim2.new(math.clamp(pct,0,1),0,1,0); fl.BackgroundColor3=C.Acc; fl.BorderSizePixel=0; corner(fl,99)
-        local b=Instance.new("TextButton",r); b.Size=UDim2.new(1,0,0,34); b.Position=UDim2.new(0,0,0,14)
-        b.BackgroundTransparency=1; b.Text=""; b.ZIndex=6; b.Active=true
-        local function rf()
-            local rel=math.clamp((C[key]-mn)/(mx-mn),0,1)
-            fl.Size=UDim2.new(rel,0,1,0); v.Text=(fmt or tostring)(C[key])
-        end
-        table.insert(refs,rf)
-        local dr=false
-        local function upd(x)
-            local rel=math.clamp((x-tr.AbsolutePosition.X)/tr.AbsoluteSize.X,0,1)
-            local val=mn+(mx-mn)*rel
-            if st then val=math.floor(val/st+0.5)*st end
-            C[key]=val; rf()
-        end
-        b.InputBegan:Connect(function(inp)
-            if inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.Touch then
-                dr=true; upd(inp.Position.X)
-            end
-        end)
-        UIS.InputChanged:Connect(function(inp)
-            if dr and (inp.UserInputType==Enum.UserInputType.MouseMovement or inp.UserInputType==Enum.UserInputType.Touch) then upd(inp.Position.X) end
-        end)
-        UIS.InputEnded:Connect(function(inp)
-            if dr and (inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.Touch) then dr=false; saveCfg() end
-        end)
-    end
-    local function addKeybind(f,label,key)
-        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,32); r.BackgroundTransparency=1; addRow(f,r)
-        local l=Instance.new("TextLabel",r); l.Size=UDim2.new(1,-140,1,0); l.BackgroundTransparency=1
-        l.Text=label; l.TextColor3=Color3.fromRGB(232,225,240); l.TextXAlignment=Enum.TextXAlignment.Left
-        l.Font=Enum.Font.Gotham; l.TextSize=13
-        local b=Instance.new("TextButton",r); b.Size=UDim2.new(0,130,0,24); b.Position=UDim2.new(1,-130,0.5,-12)
-        b.BackgroundColor3=Color3.fromRGB(36,24,48); b.Text=C[key].Name; b.TextColor3=C.Acc
-        b.Font=Enum.Font.GothamMedium; b.TextSize=12; b.AutoButtonColor=false; b.Active=true; b.ZIndex=5
-        corner(b,6); stroke(b,C.Acc,0.7,1)
-        b.MouseButton1Click:Connect(function()
-            b.Text="..."
-            local cn; cn=UIS.InputBegan:Connect(function(inp,gp)
-                if gp then return end
-                if inp.UserInputType==Enum.UserInputType.Keyboard then
-                    C[key]=inp.KeyCode; b.Text=inp.KeyCode.Name; cn:Disconnect(); saveCfg()
-                end
-            end)
-        end)
-    end
-    local function addMouse(f,label,key)
-        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,32); r.BackgroundTransparency=1; addRow(f,r)
-        local l=Instance.new("TextLabel",r); l.Size=UDim2.new(1,-140,1,0); l.BackgroundTransparency=1
-        l.Text=label; l.TextColor3=Color3.fromRGB(232,225,240); l.TextXAlignment=Enum.TextXAlignment.Left
-        l.Font=Enum.Font.Gotham; l.TextSize=13
-        local b=Instance.new("TextButton",r); b.Size=UDim2.new(0,130,0,24); b.Position=UDim2.new(1,-130,0.5,-12)
-        b.BackgroundColor3=Color3.fromRGB(36,24,48); b.Text=C[key].Name; b.TextColor3=C.Acc
-        b.Font=Enum.Font.GothamMedium; b.TextSize=12; b.AutoButtonColor=false; b.Active=true; b.ZIndex=5
-        corner(b,6); stroke(b,C.Acc,0.7,1)
-        b.MouseButton1Click:Connect(function()
-            b.Text="..."
-            local cn; cn=UIS.InputBegan:Connect(function(inp,gp)
-                if gp then return end
-                if inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.MouseButton2 or inp.UserInputType==Enum.UserInputType.MouseButton3 then
-                    C[key]=inp.UserInputType; b.Text=inp.UserInputType.Name; cn:Disconnect(); saveCfg()
-                end
-            end)
-        end)
-    end
-    local function addCycle(f,label,key,opts)
-        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,32); r.BackgroundTransparency=1; addRow(f,r)
-        local l=Instance.new("TextLabel",r); l.Size=UDim2.new(1,-140,1,0); l.BackgroundTransparency=1
-        l.Text=label; l.TextColor3=Color3.fromRGB(232,225,240); l.TextXAlignment=Enum.TextXAlignment.Left
-        l.Font=Enum.Font.Gotham; l.TextSize=13
-        local b=Instance.new("TextButton",r); b.Size=UDim2.new(0,130,0,24); b.Position=UDim2.new(1,-130,0.5,-12)
-        b.BackgroundColor3=Color3.fromRGB(36,24,48); b.Text=tostring(C[key]); b.TextColor3=C.Acc
-        b.Font=Enum.Font.GothamMedium; b.TextSize=12; b.AutoButtonColor=false; b.Active=true; b.ZIndex=5
-        corner(b,6); stroke(b,C.Acc,0.7,1)
-        b.MouseButton1Click:Connect(function()
-            local idx=table.find(opts,C[key]) or 0; idx=(idx%#opts)+1
-            C[key]=opts[idx]; b.Text=tostring(C[key]); saveCfg()
-        end)
-    end
-
-    -- HOME
-    local hc=card(pages["Home"],"Project Sakura")
-    local ht=Instance.new("TextLabel",hc)
-    ht.Size=UDim2.new(1,0,0,30); ht.BackgroundTransparency=1; ht.Text="PROJECT SAKURA — 桜"
-    ht.TextColor3=Color3.fromRGB(255,220,235); ht.TextXAlignment=Enum.TextXAlignment.Left
-    ht.Font=Enum.Font.GothamBold; ht.TextSize=20; addRow(hc,ht)
-    local hd=Instance.new("TextLabel",hc)
-    hd.Size=UDim2.new(1,0,0,42); hd.BackgroundTransparency=1
-    hd.Text=string.format("Multi-game automation hub. Detected: %s. Auto-parry respects game cooldown (%s). ESP shows left vertical HP bar + overhead stats.", ActiveGame.name, tostring(ActiveGame.parryCooldown > 0 and ActiveGame.parryCooldown.."s" or "none"))
-    hd.TextColor3=Color3.fromRGB(200,190,215); hd.TextXAlignment=Enum.TextXAlignment.Left
-    hd.TextYAlignment=Enum.TextYAlignment.Top; hd.TextWrapped=true; hd.Font=Enum.Font.Gotham
-    hd.TextSize=12; addRow(hc,hd)
-
-    local gc=card(pages["Home"],"Supported Games")
-    for _,g in ipairs(GAMES_DISPLAY) do
-        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,24); r.BackgroundTransparency=1; addRow(gc,r)
-        local n=Instance.new("TextLabel",r); n.Size=UDim2.new(0.6,0,1,0); n.BackgroundTransparency=1
-        n.Text="•  "..g[1]; n.TextColor3=Color3.fromRGB(235,225,245); n.TextXAlignment=Enum.TextXAlignment.Left
-        n.Font=Enum.Font.GothamMedium; n.TextSize=12
-        local s=Instance.new("TextLabel",r); s.Size=UDim2.new(0.4,0,1,0); s.Position=UDim2.new(0.6,0,0,0)
-        s.BackgroundTransparency=1; s.Text=g[2]; s.TextColor3=C.Acc2; s.TextXAlignment=Enum.TextXAlignment.Right
-        s.Font=Enum.Font.Gotham; s.TextSize=11
-    end
-    local ml=Instance.new("TextLabel",gc)
-    ml.Size=UDim2.new(1,0,0,18); ml.BackgroundTransparency=1; ml.Text="More games coming. Send game name to add support."
-    ml.TextColor3=Color3.fromRGB(150,140,170); ml.TextXAlignment=Enum.TextXAlignment.Left
-    ml.Font=Enum.Font.Gotham; ml.TextSize=11; addRow(gc,ml)
-
-    local pc=card(pages["Home"],"Patch Notes")
-    for _,nt in ipairs(NOTES) do
-        local r=Instance.new("Frame"); r.Size=UDim2.new(1,0,0,20); r.BackgroundTransparency=1; addRow(pc,r)
-        local l=Instance.new("TextLabel",r); l.Size=UDim2.new(1,0,1,0); l.BackgroundTransparency=1
-        l.Text="•  "..nt; l.TextColor3=Color3.fromRGB(220,210,235); l.TextXAlignment=Enum.TextXAlignment.Left
-        l.Font=Enum.Font.Gotham; l.TextSize=11
-    end
-
-    -- COMBAT
-    local cc=card(pages["Combat"],"Auto Parry")
-    addToggle(cc,"Auto Parry (players + mobs)","ParryEnabled")
-    addToggle(cc,"Aggressive Parry Spam","ParryAggressive")
-    addSlider(cc,"Parry Distance","ParryDistance",5,60,1,function(v) return string.format("%.0f",v) end)
-    addSlider(cc,"Hit Ratio","ParryHitRatio",0.4,1.0,0.01,function(v) return string.format("%.2f",v) end)
-    addSlider(cc,"Lead Time","ParryLeadTime",0,0.25,0.005,function(v) return string.format("%.3fs",v) end)
-    addSlider(cc,"Tap Time","ParryTapTime",0.02,0.12,0.005,function(v) return string.format("%.3fs",v) end)
-    addSlider(cc,"Debounce","ParryDebounce",0.01,0.2,0.005,function(v) return string.format("%.3fs",v) end)
-
-    local fc=card(pages["Combat"],"Auto Feint")
-    addToggle(fc,"Auto Feint -> Parry","FaintEnabled")
-    addSlider(fc,"Feint Delay","FaintDelay",0.02,0.5,0.01,function(v) return string.format("%.2fs",v) end)
-
-    local dc=card(pages["Combat"],"Auto Dodge")
-    addToggle(dc,"Auto Dodge","DodgeEnabled")
-    addSlider(dc,"Dodge Threshold","DodgeThreshold",0.05,1,0.01,function(v) return string.format("%.2fs",v) end)
-    addSlider(dc,"Dodge Cooldown","DodgeCooldown",0.1,2,0.05,function(v) return string.format("%.2fs",v) end)
-    addToggle(dc,"Auto Dodge Cancel","DodgeCancelEnabled")
-    addSlider(dc,"Dodge Cancel Window","DodgeCancelWindow",0.02,0.5,0.01,function(v) return string.format("%.2fs",v) end)
-
-    -- ESP
-    local ec=card(pages["ESP"],"ESP")
-    addToggle(ec,"ESP Enabled","ESPEnabled")
-    addToggle(ec,"Show Name","ESPShowName")
-    addToggle(ec,"Show Level","ESPShowLvl")
-    addToggle(ec,"Show HP Numbers","ESPShowHP")
-    addToggle(ec,"Show Distance","ESPShowDist")
-    addSlider(ec,"ESP Max Distance","ESPMaxDistance",50,1000,10,function(v) return string.format("%.0fm",v) end)
-
-    -- AP
-    local ac=card(pages["AP"],"Auto-Parry Breaker")
-    addCycle(ac,"AP Mode","APMode",{"Anim","Key","Hybrid"})
-    addToggle(ac,"AP Breaker","APBreakerEnabled")
-    addSlider(ac,"Breaker Interval","APBreakerInterval",0.02,0.5,0.01,function(v) return string.format("%.2fs",v) end)
-    addToggle(ac,"AP Nuke (Burst)","APNukeEnabled")
-    addSlider(ac,"Nuke Burst","APNukeBurst",1,20,1,function(v) return string.format("%.0f",v) end)
-    addSlider(ac,"Nuke Interval","APNukeInterval",0.01,0.2,0.005,function(v) return string.format("%.3fs",v) end)
-    addSlider(ac,"Nuke Cycle","APNukeCycle",0.2,3,0.05,function(v) return string.format("%.2fs",v) end)
-    addSlider(ac,"AP Distance","APDistance",5,80,1,function(v) return string.format("%.0f",v) end)
-    addToggle(ac,"Anti Self-Parry Guard","AntiSelfGuard")
-
-    -- CONFIG
-    local kc=card(pages["Config"],"Keybinds")
-    addKeybind(kc,"Parry Key (F)","ParryKey")
-    addMouse(kc,"Feint Button (RMB)","FaintBtn")
-    addKeybind(kc,"Dodge Key (Q)","DodgeKey")
-    addKeybind(kc,"AP Breaker Key","APBreakerKey")
-
-    local sc=card(pages["Config"],"System")
-    addToggle(sc,"Safe Mode","SafeMode")
-    addToggle(sc,"Auto Save Config","AutoSave")
-    addToggle(sc,"Debug Logging","Debug")
-    addToggle(sc,"Intro Animation","IntroAnim")
-
-    local rr=Instance.new("Frame"); rr.Size=UDim2.new(1,0,0,40); rr.BackgroundTransparency=1; addRow(sc,rr)
-    local rb=Instance.new("TextButton",rr)
-    rb.Size=UDim2.new(0,170,0,30); rb.Position=UDim2.new(0.5,-85,0.5,-15)
-    rb.BackgroundColor3=Color3.fromRGB(120,32,48); rb.Text="RESET CONFIG"; rb.TextColor3=Color3.fromRGB(255,225,230)
-    rb.Font=Enum.Font.GothamBold; rb.TextSize=11; rb.AutoButtonColor=false; rb.Active=true; rb.ZIndex=5
-    corner(rb,8)
-    rb.MouseButton1Click:Connect(function()
-        for k,v in pairs(D) do C[k]=v end
-        for _,fn in ipairs(refs) do pcall(fn) end
-        saveCfg(); notify("Config reset.")
-    end)
-
-    -- Window buttons
-    local min=false
-    closeB.MouseButton1Click:Connect(function() main.Visible=false end)
-    minB.MouseButton1Click:Connect(function()
-        min=not min
-        main.Size=min and UDim2.new(0,760,0,64) or UDim2.new(0,760,0,580)
-        side.Visible=not min; ca.Visible=not min
-    end)
-
-    -- Live status update
-    task.spawn(function()
-        while S.Running do
-            task.wait(0.3); if not S.Running then break end
-            fpsP.Text=string.format("FPS %.0f",S.FPS)
-            cacheP.Text=string.format("CACHE %d",#APB.Anims)
-            local cd = getParryCooldown()
-            local rem = math.max(0, (S.LastParry + cd) - now())
-            if rem > 0.01 then
-                cdP.Text = string.format("CD %.2fs", rem)
-            else
-                cdP.Text = "CD READY"
-            end
-            fStat.Text = string.format("Game: %s\nCache: %d\nTarget: %s\nParry CD: %.2fs\nGuard: %s",
-                ActiveGame.name, #APB.Anims,
-                S.Locked and S.Locked.Name or "none",
-                rem,
-                C.AntiSelfGuard and "ON" or "OFF")
-        end
-    end)
-    
-    -- Intro animation
-    playKatanaIntro(sg, main)
-    
-    return sg
-end
-
-local gui=buildGUI()
-
--- ============================================================
--- HOTKEYS
--- ============================================================
-table.insert(S.Conns, UIS.InputBegan:Connect(function(inp,gp)
-    if gp then return end
-    if inp.KeyCode==Enum.KeyCode.RightShift then
-        if S.Main then S.Main.Visible=not S.Main.Visible end
-    elseif inp.KeyCode==Enum.KeyCode.L then
-        local n=nearestLiving(C.ParryDistance*2)
-        if n then
-            S.Locked=(S.Locked==n) and nil or n
-            notify(S.Locked and ("Locked: "..n.Name) or "Unlocked.")
-        end
-    elseif inp.KeyCode==Enum.KeyCode.K then
-        -- Debug: parry status
-        local t = now()
-        local cd = getParryCooldown()
-        local since = t - S.LastParry
-        local inCD = since < cd
-        print(string.format("[Sakura] Game: %s | PlaceId: %d", game.Name, game.PlaceId))
-        print(string.format("[Sakura] Detected: %s (parry CD %.2fs)", ActiveGame.name, ActiveGame.parryCooldown or 0))
-        print(string.format("[Sakura] Last parry: %.2fs ago | CD remaining: %.2fs | in cooldown: %s",
-            since, math.max(0, cd - since), tostring(inCD)))
-    end
-end))
-
--- ============================================================
--- CLEANUP
--- ============================================================
-local function cleanup()
-    S.Running=false
-    for _,c in ipairs(S.Conns) do pcall(function() c:Disconnect() end) end
-    S.Conns={}; APB.destroy()
-    for u in pairs(S.ESP) do rmESP(u) end
-    if gui then gui:Destroy() end
-    if nGui then nGui:Destroy() end
-end
-
-APB.init()
-_G.ProjectSakura = { Config=C, State=S, Game=ActiveGame, GameId=ActiveGameId, Cleanup=cleanup, Notify=notify, APBreaker=APB, FireParry=fireParryTap, FireDodge=fireDodge, FireFaint=fireFaint, RefreshUnits=refreshUnits, GetParryCooldown=getParryCooldown }
-notify(string.format("Sakura v%s loaded — %s", VERSION, ActiveGame.name))
-print(string.format("[Project Sakura] v%s | Game: %s (ID: %d) | Parry CD: %.2fs", VERSION, game.Name, game.PlaceId, ActiveGame.parryCooldown or 0))
+        k.BackgroundColor3=Color3.new(1,1,1); k.BorderSizePixel=
