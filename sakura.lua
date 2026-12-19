@@ -1,6 +1,4 @@
--- Project Sakura v3.1 — Pixel Grounds (FINAL ATTEMPT)
--- FIXED: PK/DK are Enum.KeyCode (v3.0 shipped them as strings — F never fired)
--- FULLY AUTOMATED: all parry toggles ON by default
+-- Project Sakura v3.2 — fix: remove EnumItem type guard (Madium reports Enum.KeyCode as "userdata")
 local P=game:GetService("Players") local R=game:GetService("RunService")
 local VI=game:GetService("VirtualInputManager") local W=game:GetService("Workspace")
 local U=game:GetService("UserInputService") local RS=game:GetService("ReplicatedStorage")
@@ -10,33 +8,28 @@ local PG=LP:WaitForChild("PlayerGui")
 if _G.ProjectSakura and _G.ProjectSakura.Cleanup then pcall(_G.ProjectSakura.Cleanup) end
 
 local C={
-    -- KEYS (THIS WAS THE BUG — must be Enum.KeyCode not string)
     PK=Enum.KeyCode.F,
     DK=Enum.KeyCode.Q,
     FB=Enum.UserInputType.MouseButton2,
     DCBtn=Enum.UserInputType.MouseButton2,
-    -- Parry — ALL ON by default (fully automated)
     POn=true, PPlyOn=true, PMobOn=true, PPingComp=true,
     PDist=28, PMinCooldown=1.1, PTapMs=40, PBaseDelayMs=250,
-    -- Dodge — default OFF (separate feature, enable when wanted)
     DOn=false, DDist=20, DCooldown=1.5, DBaseDelayMs=280,
     DCOn=true, DCDelayMs=80,
-    -- Feint — default OFF
-    FOn=false,
-    -- ESP
+    FOn=false, FDelay=0.12,
     EOn=true, EN=true, EL=true, EH=true, EMD=300,
     EC=Color3.fromRGB(255,255,255),
-    -- Debug ON so you see the confirmation logs
     Dbg=true,
 }
 
 local S={
-    Char=nil, HRP=nil, Hum=nil, LP=0, LD=0,
-    Conns={}, ESP={}, Run=true, FPS=60,
+    Char=nil, HRP=nil, Hum=nil, LP=0, LD=0, LF=0,
+    Conns={}, Run=true, FPS=60,
     PendP={}, PendD={},
     StatP=0, StatPP=0, StatD=0,
-    Ping=0, PingAt=0, AttN=0,
+    Ping=0, PingAt=0, AttN=0, ParryFired=0, ParrySkipped=0,
     GUI=nil, Main=nil,
+    LastErr=nil,
 }
 local Un={list={}, ls=0}
 local Obs, TrkA = {}, {}
@@ -74,13 +67,14 @@ local function getPing()
     return S.Ping
 end
 
+-- FIXED: no type check. pcall catches errors. Enum.KeyCode works in Madium.
 local function sendKey(k,h)
-    if not VI then return false,"no VI" end
-    if type(k)~="EnumItem" then
-        return false,"key not EnumItem: "..tostring(k).." ("..type(k)..")"
-    end
+    if not VI then S.LastErr="no VIM"; return false end
     local ok,err=pcall(function() VI:SendKeyEvent(true,k,false,game) end)
-    if not ok then return false,"SendKeyEvent err: "..tostring(err) end
+    if not ok then
+        S.LastErr=tostring(err)
+        return false, err
+    end
     task.delay(h or 0.04,function()
         pcall(function() VI:SendKeyEvent(false,k,false,game) end)
     end)
@@ -102,12 +96,17 @@ end
 
 local function fireParryNow()
     local t=tick()
-    if t-S.LP<C.PMinCooldown then return false,"cooldown" end
+    if t-S.LP<C.PMinCooldown then
+        S.ParrySkipped=S.ParrySkipped+1
+        if C.Dbg then warn(string.format("[Sakura] PARRY skipped (cooldown %.2fs left)",C.PMinCooldown-(t-S.LP))) end
+        return false
+    end
     S.LP=t
     local ok,err=sendKey(C.PK,C.PTapMs/1000)
+    S.ParryFired=S.ParryFired+1
     if C.Dbg then
-        warn(string.format("[Sakura] PARRY fired=%s %s | CD=%.2fs",
-            tostring(ok), err or "", C.PMinCooldown))
+        warn(string.format("[Sakura] PARRY fired=%s %s | totalFired=%d",
+            tostring(ok), err or "", S.ParryFired))
     end
     return ok
 end
@@ -124,13 +123,21 @@ local function fireDodgeNow()
     return true
 end
 
+local function fireFeintNow()
+    local t=tick()
+    if t-S.LF<0.45 then return false end
+    S.LF=t
+    sendMouse(C.FB,0.03)
+    if C.Dbg then warn("[Sakura] FEINT") end
+    return true
+end
+
 local function onAttr(inst,attr)
     if attr~="SwingCommitted" then return end
     if inst:GetAttribute(attr)~=true then return end
     if isLoc(inst) then return end
     local hum=inst:FindFirstChildOfClass("Humanoid")
     if not hum or hum.Health<=0 then return end
-    -- validate after 60ms (filters dummy 250Hz spam)
     task.delay(0.06,function()
         if not inst.Parent then return end
         if inst:GetAttribute("SwingCommitted")~=true then return end
@@ -146,7 +153,7 @@ local function onAttr(inst,attr)
                 local delay=math.max(0.05,(C.PBaseDelayMs-ping/2)/1000)
                 table.insert(S.PendP,{unit=inst,hitAt=tick()+delay,tickAt=tick()})
                 if C.Dbg then
-                    warn(string.format("[Sakura] ATK %s (%s) → parry +%.0fms",
+                    warn(string.format("[Sakura] ATK(attr) %s (%s) → parry +%.0fms",
                         inst.Name, isPlayer and "ply" or "mob", delay*1000))
                 end
             end
@@ -191,7 +198,7 @@ local function observe(m,h)
                     local delay=math.max(0.05,(base-ping/2)/1000)
                     table.insert(S.PendP,{unit=m,hitAt=tick()+delay,tickAt=tick()})
                     if C.Dbg then
-                        warn(string.format("[Sakura] ANIM %s %s (%s) → parry +%.0fms",
+                        warn(string.format("[Sakura] ATK(anim) %s %s (%s) → parry +%.0fms",
                             n, m.Name, isPlayer and "ply" or "mob", delay*1000))
                     end
                 end
@@ -292,18 +299,16 @@ table.insert(S.Conns,U.InputBegan:Connect(function(inp,gp)
     if gp then return end
     if inp.KeyCode==Enum.KeyCode.F then
         S.LP=tick()
-        if C.Dbg then warn("[Sakura] manual F") end
+        if C.Dbg then warn("[Sakura] manual F (cooldown reset)") end
     elseif inp.KeyCode==Enum.KeyCode.Q then
         S.LD=tick()
-        if C.Dbg then warn("[Sakura] manual Q") end
     elseif inp.KeyCode==Enum.KeyCode.RightShift then
         if S.Main then S.Main.Visible=not S.Main.Visible end
     elseif inp.KeyCode==Enum.KeyCode.K then
-        print(string.format("[Sakura v3.1] Ping=%.0f Parries=%d Perfect=%d Dodge=%d Att=%d Pend=%d",
-            getPing(),S.StatP,S.StatPP,S.StatD,S.AttN,#S.PendP))
-        print(string.format("[Sakura] PK=%s (%s) | DK=%s (%s)",
-            tostring(C.PK),type(C.PK),tostring(C.DK),type(C.DK)))
-        print("[Sakura] Run: _G.ProjectSakura.TestF()  to verify F fires")
+        print(string.format("[Sakura v3.2] Ping=%.0f Parries=%d Perfect=%d Dodge=%d Att=%d Pend=%d Fired=%d Skipped=%d",
+            getPing(),S.StatP,S.StatPP,S.StatD,S.AttN,#S.PendP,S.ParryFired,S.ParrySkipped))
+        print(string.format("[Sakura] PK=%s (type=%s) | DK=%s (type=%s) | LastErr=%s",
+            tostring(C.PK),type(C.PK),tostring(C.DK),type(C.DK),tostring(S.LastErr or "none")))
     end
 end))
 
@@ -323,11 +328,11 @@ local function buildGUI()
     local gl=Instance.new("TextLabel",ico) gl.Size=UDim2.new(1,0,1,0) gl.BackgroundTransparency=1
     gl.Text="桜" gl.TextColor3=Color3.fromRGB(26,12,22) gl.Font=Enum.Font.GothamBold gl.TextSize=17
     local bT=Instance.new("TextLabel",main) bT.Size=UDim2.new(1,-60,0,18) bT.Position=UDim2.new(0,54,0,15)
-    bT.BackgroundTransparency=1 bT.Text="PROJECT SAKURA v3.1"
+    bT.BackgroundTransparency=1 bT.Text="PROJECT SAKURA v3.2"
     bT.TextColor3=Color3.fromRGB(255,225,235) bT.TextXAlignment=Enum.TextXAlignment.Left
     bT.Font=Enum.Font.GothamBold bT.TextSize=13
     local bS=Instance.new("TextLabel",main) bS.Size=UDim2.new(1,-60,0,14) bS.Position=UDim2.new(0,54,0,33)
-    bS.BackgroundTransparency=1 bS.Text="Parry: ON | Dodge: "..(C.DOn and "ON" or "OFF")
+    bS.BackgroundTransparency=1 bS.Text="Auto-Parry: ON | Auto-Dodge: "..(C.DOn and "ON" or "OFF")
     bS.TextColor3=Color3.fromRGB(170,150,185) bS.TextXAlignment=Enum.TextXAlignment.Left
     bS.Font=Enum.Font.Gotham bS.TextSize=9
     local status=Instance.new("TextLabel",main)
@@ -347,8 +352,9 @@ local function buildGUI()
             task.wait(0.4)
             if not S.Run then break end
             status.Text=string.format(
-                "Parries: %d  |  Perfect: %d\nAttacks: %d  |  Pending: %d\nPing: %.0fms  |  FPS: %.0f\nPK: %s  |  CD: %.1fs",
+                "Parries: %d  |  Perfect: %d\nAttacks: %d  |  Pending: %d\nFired: %d  |  Skipped: %d\nPing: %.0fms  |  FPS: %.0f\nPK: %s  |  CD: %.1fs",
                 S.StatP, S.StatPP, S.AttN, #S.PendP,
+                S.ParryFired, S.ParrySkipped,
                 getPing(), S.FPS, tostring(C.PK), C.PMinCooldown)
         end
     end)
@@ -370,13 +376,18 @@ end
 _G.ProjectSakura={
     Config=C, State=S, Cleanup=cleanup,
     TestF=function()
-        print("[TestF] Sending F... C.PK=",C.PK,type(C.PK))
+        print("[TestF] Sending F...")
         local ok,err=sendKey(C.PK,0.04)
         print("[TestF] sendKey:",ok,err or "")
-        local before=LP:GetAttribute("Stat_Parries")
-        task.delay(0.5,function()
-            print("[TestF] Stat_Parries:",before,"→",LP:GetAttribute("Stat_Parries"))
-        end)
+        if not ok then
+            print("[TestF] Trying keypress fallback...")
+            if keypress then
+                pcall(function() keypress(0.04) keyrelease() end)
+                print("[TestF] keypress attempted (verify in game)")
+            else
+                print("[TestF] keypress not available")
+            end
+        end
     end,
     TestQ=function()
         local ok,err=sendKey(C.DK,0.04)
@@ -384,12 +395,6 @@ _G.ProjectSakura={
     end,
 }
 
-if C.Dbg then
-    print("[Sakura] ===== CONFIG CHECK =====")
-    print("[Sakura] PK =",C.PK,"(type:",type(C.PK)..")")
-    print("[Sakura] DK =",C.DK,"(type:",type(C.DK)..")")
-    if type(C.PK)~="EnumItem" then warn("[Sakura] !! PK NOT EnumItem — F will fail") end
-    print("[Sakura] =========================")
-end
-print("[Project Sakura] v3.1 | Auto-Parry: ON | Mobs: ON | Players: ON")
-print("[Project Sakura] Press K for status | RightShift hides GUI | _G.ProjectSakura.TestF() to test F")
+print("[Project Sakura] v3.2 | Auto-Parry: ON | Mobs: ON | Players: ON | Dbg: ON")
+print("[Project Sakura] ENUM TYPE CHECK FIXED — F will now fire")
+print("[Project Sakura] Press K for status | _G.ProjectSakura.TestF() to test")
