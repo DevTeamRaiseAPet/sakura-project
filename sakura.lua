@@ -1,4 +1,4 @@
--- Project Sakura v2.2 (compact) — replace entire file
+-- Project Sakura v2.3 — movement filter, CD→dodge fallback, dodge cancel (M2)
 local P=game:GetService("Players")local R=game:GetService("RunService")local VI=game:GetService("VirtualInputManager")
 local W=game:GetService("Workspace")local U=game:GetService("UserInputService")local T=game:GetService("TweenService")
 local RS=game:GetService("ReplicatedStorage")local ST=game:GetService("Stats")
@@ -14,6 +14,7 @@ local C={BGI="rbxassetid://121138830524518",BGT=0.3,AC=Color3.fromRGB(255,132,16
     POn=false,PK=Enum.KeyCode.F,PD=30,HR=0.65,Ld=0.08,Tp=0.035,Fb=0.34,Db=0.035,Ag=false,PC=true,CE=true,TH=true,
     FOn=false,FB=Enum.UserInputType.MouseButton2,FD=0.12,
     DOn=false,DK=Enum.KeyCode.Q,DT=0.28,DC=0.55,DS=40,
+    Fbd=true,DCOn=true,DCBtn=Enum.UserInputType.MouseButton2,DCDelay=0.05,
     EOn=true,EN=true,EL=true,EH=true,EMD=300,EC=Color3.new(1,1,1),
     AM="Anim",ABOn=false,ABI=0.06,ABK=Enum.KeyCode.G,ANOn=false,ANB=6,ANI=0.025,ANC=0.8,AD=35,FW=0.05,FMin=0.35,FMax=1.5,
     Gd=true,Dbg=false,Sf=true}
@@ -21,17 +22,22 @@ local C={BGI="rbxassetid://121138830524518",BGT=0.3,AC=Color3.fromRGB(255,132,16
 local S={Char=nil,HRP=nil,Hum=nil,Anim=nil,LP=0,LD=0,LF=0,LAB=0,LNC=0,IC=0,IS=0,ESP={},Conns={},Run=true,
     FPS=60,Fr=0,Lk=nil,GUI=nil,Main=nil,KD=false,Busy=false,PC=0,PCA=0}
 local Un={list={},ls=0}
-local OB,TR,AA={},{},{}
-
+local OB,TR,AA,AF={},{},{},{}
 local function log(...)if C.Dbg then warn("[Sakura]",...)end end
 local function now()return tick()end
 local function getCD()return math.max(GC,C.Db)end
-local function pingD()
-    local t=now()if t-S.PCA<1 then return S.PC end S.PCA=t
+local function pingD()local t=now()if t-S.PCA<1 then return S.PC end S.PCA=t
     local ok,v=pcall(function()local n=ST:FindFirstChild("Network")local s=n and n:FindFirstChild("ServerStatsItem")
         local d=s and s:FindFirstChild("Data Ping")if d then return d:GetValue()/2000 end return 0 end)
     S.PC=(ok and v)or 0 return S.PC end
 local function effLead()return C.Ld+(C.PC and pingD()or 0)end
+
+local function isFreqMove(m,animId)
+    local by=AF[m]if not by then by={}AF[m]=by end
+    local t=now()local info=by[animId]
+    if not info then by[animId]={count=1,start=t}return false end
+    if t-info.start>1.5 then info.count=1 info.start=t return false end
+    info.count=info.count+1 return info.count>2 end
 
 local function bindChar(ch)S.Char=ch S.HRP=ch:WaitForChild("HumanoidRootPart",5)S.Hum=ch:WaitForChild("Humanoid",5)
     S.Anim=S.Hum and S.Hum:FindFirstChildOfClass("Animator")
@@ -74,6 +80,19 @@ local function fireParry()if S.Busy then return false end
     elseif keytap then keytap(C.PK.Name)S.KD=false
     else S.KD=false return false end
     log("parry")return true end
+
+local function fireDodge(cancel)local t=now()if t-S.LD<C.DC then return false end
+    S.LD=t sendKey(C.DK,0.01)
+    if cancel and C.DCOn then task.delay(C.DCDelay,function()sendMouse(C.DCBtn,0.02)end)end
+    return true end
+
+local function tryDefend()
+    local t=now()
+    if t-S.LP<getCD()then
+        if C.Fbd then return fireDodge(true)end
+        return false end
+    return fireParry()end
+
 local function fireParryAfter(d)S.Busy=true task.wait(d)fireParry()S.Busy=false end
 
 local EXCL={"roll","cancel","crouch","slide","freefall","jump","land","idle","walk","run","sprint","swim","climb","emote","gesture","dodge","waterdash","flip","equip","unequip","spawn","respawn","block","parry","feint","guard","shield","stance","hitreact","flinch","stun","death","die","fall","getup","sit","sleep","wave","point","cheer","laugh"}
@@ -89,25 +108,32 @@ local function regTrack(m,tr,name,el)if isLoc(m)then return end
     if not sp or sp<=0.05 then sp=1 end
     local dur=(len and len>0.04)and(len/sp)or C.Fb
     if dur>3 then return end
+    if dur<0.15 then return end
     local rem=dur*C.HR-(el or 0)
     if rem<-0.25 or rem>2 then return end
     local hitAt=now()+rem
     local list=TR[m]if not list then list={}TR[m]=list end
     for _,i in ipairs(list)do if i.tr==tr and not i.done then i.hitAt=hitAt return end end
-    table.insert(list,{tr=tr,hitAt=hitAt,done=false,name=name,created=now()})end
+    table.insert(list,{tr=tr,hitAt=hitAt,done=false,name=name,created=now()})
+    log("attack",m.Name,name,string.format("%.2fs",rem))end
 
 local function observe(m,h)if isLoc(m)or OB[m]then return end
     local an=h:FindFirstChildOfClass("Animator")or h:FindFirstChildWhichIsA("Animator")if not an then return end
     local function handle(tr,el)if not tr then return end
         local a=tr.Animation local name=(a and a.Name)or tr.Name or ""
-        if name==""or excl(name)then return end
-        local loop=false pcall(function()loop=tr.Looped end)if loop then return end
+        local animId=a and a.AnimationId or name
         local pv=0 pcall(function()local p=tr.Priority if p then pv=p.Value end end)
+        local dur0=0 pcall(function()dur0=tr.Length or 0 end)
+        local loop=false pcall(function()loop=tr.Looped end)
+        if C.Dbg then log("T",m.Name.."|"..name.."|P"..pv.."|L"..string.format("%.2f",dur0).."|"..tostring(loop))end
+        if name==""or excl(name)then return end
+        if loop then return end
         if pv<Enum.AnimationPriority.Action.Value then return end
+        if isFreqMove(m,animId)then return end
         if S.HRP and S.HRP.Parent then
             local root=m:FindFirstChild("HumanoidRootPart")or m:FindFirstChild("Head")if not root then return end
             if(root.Position-S.HRP.Position).Magnitude>C.PD then return end
-            if root.AssemblyLinearVelocity.Magnitude>25 then return end end
+            if root.AssemblyLinearVelocity.Magnitude>10 then return end end
         if not P:GetPlayerFromCharacter(m)and not isAtk(name)then return end
         regTrack(m,tr,name,el or 0)end
     OB[m]=an.AnimationPlayed:Connect(function(tr)handle(tr,0)end)
@@ -126,7 +152,8 @@ local function refreshU()local f={}
     scanR(W,f,0)
     for m,h in pairs(f)do if isLoc(m)or not h.Parent or h.Health<=0 then f[m]=nil else observe(m,h)end end
     Un.list=f Un.ls=now()
-    for m in pairs(TR)do if not f[m]then TR[m]=nil end end end
+    for m in pairs(TR)do if not f[m]then TR[m]=nil end end
+    for m in pairs(AF)do if not f[m]then AF[m]=nil end end end
 refreshU()
 local function attachP(p)if p==LP then return end
     if p.Character then local h=p.Character:FindFirstChildOfClass("Humanoid")if h then observe(p.Character,h)end end
@@ -192,16 +219,15 @@ local function procTracks(t)if not S.HRP or not S.HRP.Parent then return end
                         if t-i.created>3 then i.done=true
                         else local rem=i.hitAt-t
                             if rem<-0.16 then i.done=true
-                            elseif rem<=lead and fireParry()then i.done=true end end end end
+                            elseif rem<=lead then if tryDefend()then i.done=true end end end end end
                     for k=#l,1,-1 do local i=l[k]if i.done or t-i.created>5 then table.remove(l,k)end end end end end end end
 local function procAttrs(t)if not S.HRP or not S.HRP.Parent then return end
     for u,h in pairs(Un.list)do
         if u.Parent and not isLoc(u)and h.Health>0 then
             local r=u:FindFirstChild("HumanoidRootPart")or u:FindFirstChild("Head")
             local inR=r and(r.Position-S.HRP.Position).Magnitude<=C.PD
-            if inR and hasAttr(u)then if not AA[u]then AA[u]=true fireParry()end else AA[u]=false end
+            if inR and hasAttr(u)then if not AA[u]then AA[u]=true tryDefend()end else AA[u]=false end
         else AA[u]=nil end end end
-local function fireDodge()local t=now()if t-S.LD<C.DC then return end S.LD=t sendKey(C.DK,0.01)end
 local function fireFeint()local t=now()if t-S.LF<0.45 then return end S.LF=t sendMouse(C.FB,0.03)task.delay(C.FD,function()fireParry()end)end
 
 local APB={Anims={},Seen={},Tracks={},Obs={},Folder=nil,Cursor=0,Conns={}}
@@ -305,7 +331,7 @@ table.insert(S.Conns,R.Heartbeat:Connect(function(dt)
     if C.FOn then local tg=findTarget(C.PD)if tg then fireFeint()end end
     if C.DOn then local tg=findTarget(C.PD)if tg then
         local r=tg:FindFirstChild("HumanoidRootPart")or tg:FindFirstChild("Head")
-        if r and((r.Position-S.HRP.Position).Magnitude/math.max(C.DS,1))<=C.DT then fireDodge()end end end
+        if r and((r.Position-S.HRP.Position).Magnitude/math.max(C.DS,1))<=C.DT then fireDodge(false)end end end
     runAPB(t)runNuke(t)
     if C.EOn then S.Fr+=1 local st=S.FPS<30 and 4 or(S.FPS<50 and 2 or 1)
         if S.Fr>=st then S.Fr=0 refESP()end end end))
@@ -330,18 +356,17 @@ local function buildGUI()
     local main=Instance.new("Frame")main.AnchorPoint=Vector2.new(0.5,0.5)main.Position=UDim2.new(0.5,0,0.5,0)
     main.Size=UDim2.new(0,760,0,580)main.BackgroundColor3=Color3.fromRGB(15,10,20)main.BackgroundTransparency=0.04
     main.BorderSizePixel=0 main.Parent=sg S.Main=main
-    local mc=Instance.new("UICorner",main)mc.CornerRadius=UDim.new(0,16)
-    local ms=Instance.new("UIStroke",main)ms.Color=Color3.fromRGB(255,120,160)ms.Transparency=0.72
-    local bg=Instance.new("ImageLabel")bg.Size=UDim2.new(1,0,1,0)bg.BackgroundTransparency=1 bg.Image=C.BGI
-    bg.ImageTransparency=C.BGT bg.ScaleType=Enum.ScaleType.Crop bg.ZIndex=0 bg.Parent=main
+    Instance.new("UICorner",main).CornerRadius=UDim.new(0,16)
+    local bg=Instance.new("ImageLabel",main)bg.Size=UDim2.new(1,0,1,0)bg.BackgroundTransparency=1 bg.Image=C.BGI
+    bg.ImageTransparency=C.BGT bg.ScaleType=Enum.ScaleType.Crop bg.ZIndex=0
     Instance.new("UICorner",bg).CornerRadius=UDim.new(0,16)
-    local ov=Instance.new("Frame")ov.Size=UDim2.new(1,0,1,0)ov.BackgroundColor3=Color3.fromRGB(10,6,16)
-    ov.BackgroundTransparency=0.3 ov.BorderSizePixel=0 ov.ZIndex=1 ov.Parent=main
+    local ov=Instance.new("Frame",main)ov.Size=UDim2.new(1,0,1,0)ov.BackgroundColor3=Color3.fromRGB(10,6,16)
+    ov.BackgroundTransparency=0.3 ov.BorderSizePixel=0 ov.ZIndex=1
     Instance.new("UICorner",ov).CornerRadius=UDim.new(0,16)
-    local hdr=Instance.new("Frame")hdr.Size=UDim2.new(1,0,0,64)hdr.BackgroundColor3=Color3.fromRGB(18,12,24)
-    hdr.BackgroundTransparency=0.22 hdr.BorderSizePixel=0 hdr.ZIndex=4 hdr.Parent=main
-    local ico=Instance.new("Frame")ico.Size=UDim2.new(0,38,0,38)ico.Position=UDim2.new(0,18,0.5,-19)
-    ico.BackgroundColor3=C.AC ico.BorderSizePixel=0 ico.ZIndex=6 ico.Parent=hdr
+    local hdr=Instance.new("Frame",main)hdr.Size=UDim2.new(1,0,0,64)hdr.BackgroundColor3=Color3.fromRGB(18,12,24)
+    hdr.BackgroundTransparency=0.22 hdr.BorderSizePixel=0 hdr.ZIndex=4
+    local ico=Instance.new("Frame",hdr)ico.Size=UDim2.new(0,38,0,38)ico.Position=UDim2.new(0,18,0.5,-19)
+    ico.BackgroundColor3=C.AC ico.BorderSizePixel=0 ico.ZIndex=6
     Instance.new("UICorner",ico).CornerRadius=UDim.new(0,11)
     local gl=Instance.new("TextLabel",ico)gl.Size=UDim2.new(1,0,1,0)gl.BackgroundTransparency=1 gl.Text="桜"
     gl.TextColor3=Color3.fromRGB(26,12,22)gl.Font=Enum.Font.GothamBold gl.TextSize=20 gl.ZIndex=7
@@ -349,7 +374,7 @@ local function buildGUI()
     bT.BackgroundTransparency=1 bT.Text="PROJECT SAKURA"bT.TextColor3=Color3.fromRGB(255,225,235)
     bT.TextXAlignment=Enum.TextXAlignment.Left bT.Font=Enum.Font.GothamBold bT.TextSize=15 bT.ZIndex=6
     local bS=Instance.new("TextLabel",hdr)bS.Size=UDim2.new(0,340,0,14)bS.Position=UDim2.new(0,68,0,33)
-    bS.BackgroundTransparency=1 bS.Text="v2.2  •  "..GN bS.TextColor3=Color3.fromRGB(170,150,185)
+    bS.BackgroundTransparency=1 bS.Text="v2.3  •  "..GN bS.TextColor3=Color3.fromRGB(170,150,185)
     bS.TextXAlignment=Enum.TextXAlignment.Left bS.Font=Enum.Font.Gotham bS.TextSize=9 bS.ZIndex=6
     local stat=Instance.new("Frame",hdr)stat.Size=UDim2.new(0,260,0,26)stat.Position=UDim2.new(1,-360,0.5,-13)
     stat.BackgroundTransparency=1 stat.ZIndex=6
@@ -502,18 +527,9 @@ local function buildGUI()
     ht.Text="PROJECT SAKURA — 桜"ht.TextColor3=Color3.fromRGB(255,220,235)
     ht.TextXAlignment=Enum.TextXAlignment.Left ht.Font=Enum.Font.GothamBold ht.TextSize=20 addR(hc,ht)
     local hd=Instance.new("TextLabel",hc)hd.Size=UDim2.new(1,0,0,50)hd.BackgroundTransparency=1
-    hd.Text=string.format("Detected: %s. Cooldown: %s. Ping comp: %s.",GN,GC>0 and(GC.."s")or"none",tostring(C.PC))
+    hd.Text=string.format("Detected: %s. Cooldown: %s. Ping comp: %s. Fallback dodge: %s.",GN,GC>0 and(GC.."s")or"none",tostring(C.PC),tostring(C.Fbd))
     hd.TextColor3=Color3.fromRGB(200,190,215)hd.TextXAlignment=Enum.TextXAlignment.Left
     hd.TextYAlignment=Enum.TextYAlignment.Top hd.TextWrapped=true hd.Font=Enum.Font.Gotham hd.TextSize=12 addR(hc,hd)
-    local gc=card(pages["Home"],"Supported")
-    for _,g in ipairs({{"Link Start",GID=="ls"and"Detected"or"Supported"},{"Pixel Grounds",GID=="pg"and"Detected • 1.1s"or"Supported • 1.1s"},{"Deepwoken","Compatible"}})do
-        local r=Instance.new("Frame")r.Size=UDim2.new(1,0,0,24)r.BackgroundTransparency=1 addR(gc,r)
-        local n=Instance.new("TextLabel",r)n.Size=UDim2.new(0.6,0,1,0)n.BackgroundTransparency=1
-        n.Text="•  "..g[1]n.TextColor3=Color3.fromRGB(235,225,245)n.TextXAlignment=Enum.TextXAlignment.Left
-        n.Font=Enum.Font.GothamMedium n.TextSize=12
-        local s=Instance.new("TextLabel",r)s.Size=UDim2.new(0.4,0,1,0)s.Position=UDim2.new(0.6,0,0,0)
-        s.BackgroundTransparency=1 s.Text=g[2]s.TextColor3=C.AC2 s.TextXAlignment=Enum.TextXAlignment.Right
-        s.Font=Enum.Font.Gotham s.TextSize=11 end
 
     local cc=card(pages["Combat"],"Auto Parry")
     addT(cc,"Auto Parry (players + mobs)","POn")
@@ -521,6 +537,8 @@ local function buildGUI()
     addT(cc,"Ping Compensation","PC")
     addT(cc,"Hook ClientEffect","CE")
     addT(cc,"Hook Thrown","TH")
+    addT(cc,"Fallback Dodge on Parry CD","Fbd")
+    addT(cc,"Dodge Cancel via M2","DCOn")
     addS(cc,"Parry Distance","PD",5,60,1,function(v)return string.format("%.0f",v)end)
     addS(cc,"Hit Ratio","HR",0.4,1,0.01,function(v)return string.format("%.2f",v)end)
     addS(cc,"Lead Time","Ld",0,0.25,0.005,function(v)return string.format("%.3fs",v)end)
@@ -550,6 +568,9 @@ local function buildGUI()
     addS(ac,"AP Distance","AD",5,80,1,function(v)return string.format("%.0f",v)end)
     addT(ac,"Anti Self Guard","Gd")
 
+    local cfg=card(pages["AP"],"Debug")
+    addT(cfg,"Debug + Trace Log","Dbg")
+
     local min=false
     closeB.MouseButton1Click:Connect(function()main.Visible=false end)
     minB.MouseButton1Click:Connect(function()min=not min
@@ -562,8 +583,8 @@ local function buildGUI()
             cacheP.Text=string.format("CACHE %d",#APB.Anims)
             local cd=getCD()local rem=math.max(0,(S.LP+cd)-now())
             if rem>0.01 then cdP.Text=string.format("CD %.2fs",rem)else cdP.Text="CD READY"end
-            fSt.Text=string.format("Game: %s\nCache: %d\nTarget: %s\nCD: %.2fs\nPing: %.0fms",
-                GN,#APB.Anims,S.Lk and S.Lk.Name or"none",rem,pingD()*2000)end end)
+            fSt.Text=string.format("Game: %s\nCache: %d\nTarget: %s\nCD: %.2fs\nPing: %.0fms\nFbd: %s",
+                GN,#APB.Anims,S.Lk and S.Lk.Name or"none",rem,pingD()*2000,tostring(C.Fbd))end end)
     
     local sc=Instance.new("UIScale",main)sc.Scale=0
     T:Create(sc,TweenInfo.new(0.4,Enum.EasingStyle.Back,Enum.EasingDirection.Out),{Scale=1}):Play()
@@ -581,7 +602,7 @@ table.insert(S.Conns,U.InputBegan:Connect(function(inp,gp)if gp then return end
         local t=now()local cd=getCD()local since=t-S.LP
         print(string.format("[Sakura] %s | Game: %s (%d) | CD: %.2fs | Since: %.2fs | Ping: %.0fms",
             GN,game.Name,game.PlaceId,cd,since,pingD()*2000))
-        print(string.format("[Sakura] Hooks: CE=%s TH=%s",tostring(CEH),tostring(THH)))end end))
+        print(string.format("[Sakura] Hooks: CE=%s TH=%s | Fbd=%s DCOn=%s",tostring(CEH),tostring(THH),tostring(C.Fbd),tostring(C.DCOn)))end end))
 
 local function cleanup()S.Run=false
     for _,c in ipairs(S.Conns)do pcall(function()c:Disconnect()end)end
@@ -595,5 +616,5 @@ local function cleanup()S.Run=false
 apScan()
 _G.ProjectSakura={Config=C,State=S,Game=GN,Cleanup=cleanup,Notify=notify,APBreaker=APB,
     FireParry=fireParry,FireDodge=fireDodge,FireFeint=fireFeint,RefreshUnits=refreshU}
-notify("Project Sakura v2.2 — "..GN)
-print(string.format("[Project Sakura] v2.2 | %s | CD: %.2fs",game.Name,GC))
+notify("Project Sakura v2.3 — "..GN)
+print(string.format("[Project Sakura] v2.3 | %s | CD: %.2fs",game.Name,GC))
