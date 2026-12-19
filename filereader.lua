@@ -1,204 +1,131 @@
--- Project Sakura Recon v2 — fireserver args + attribute transitions
+-- Project Sakura Recon v3 — pure polling, no hooks, no crash
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local WS = game:GetService("Workspace")
+local RSVC = game:GetService("RunService")
 local LP = Players.LocalPlayer
 
--- Clean up old run
 if _G.ProjectSakura and _G.ProjectSakura.Cleanup then pcall(_G.ProjectSakura.Cleanup) end
 
 local L = {}
 local function out(s) table.insert(L, s); print(s) end
 
-out("========== SAKURA RECON v2 ==========")
+out("========== SAKURA RECON v3 ==========")
 out("Game: " .. game.Name .. " | PlaceId: " .. game.PlaceId)
+out("Executor: " .. (function() local ok, n = pcall(getexecutorname); return (ok and n) or "?" end)())
 
--- Safe path builder — property access only, no :IsA or :GetFullName
-local function path(inst)
-    if not inst then return "nil" end
-    local parts = {}
-    local cur = inst
-    local guard = 0
-    while cur and cur ~= game and guard < 32 do
-        local n = cur.Name
-        parts[1] = n
-        cur = cur.Parent
-        guard = guard + 1
-    end
-    return table.concat(parts, ".")
+-- Collect all humanoid models (you + dummies + any other players/mobs)
+local watched = {}
+local function addModel(m, label)
+    if watched[m] then return end
+    local hum = m:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    watched[m] = label or m.Name
 end
 
--- [1] Dump ALL attributes on every Humanoid model in workspace (including Dummies)
-out("=== ALL ATTRIBUTES on every Humanoid model ===")
-local seenModels = {}
-for _, d in ipairs(WS:GetDescendants()) do
-    if d:IsA("Model") then
-        local h = d:FindFirstChildOfClass("Humanoid")
-        if h and not seenModels[d] then
-            seenModels[d] = true
-            local plr = Players:GetPlayerFromCharacter(d)
-            out(string.format("--- %s (Player=%s) ---", path(d), plr and plr.Name or "nil"))
-            local chars = d:GetAttributes()
-            for k, v in pairs(chars) do
-                out(string.format("  CHAR.%s = %s", k, tostring(v)))
-            end
-            if next(chars) == nil then out("  CHAR (no attributes)") end
-            local hums = h:GetAttributes()
-            for k, v in pairs(hums) do
-                out(string.format("  HUM.%s = %s", k, tostring(v)))
-            end
-            if next(hums) == nil then out("  HUM (no attributes)") end
-        end
-    end
-end
-out("")
+addModel(LP, "LP")
+if LP.Character then addModel(LP.Character, "LP.CHAR") end
 
--- [2] Hook FireServer on all remotes under Remotes.Global (Combat + Movement + General)
-out("=== LIVE REMOTE HOOK — FireServer/InvokeServer logging ===")
-local hookedConns = {}
-
-local function hookRemote(remote)
-    if not remote then return end
-    if not (remote:IsA("RemoteEvent") or remote:IsA("UnreliableRemoteEvent") or remote:IsA("RemoteFunction")) then return end
-    if hookedConns[remote] then return end
-
-    if remote:IsA("RemoteEvent") then
-        local ok = pcall(function()
-            local old = remote.FireServer
-            local new = newcclosure(function(self, ...)
-                local args = {...}
-                local parts = {}
-                for i, a in ipairs(args) do
-                    local t = type(a)
-                    if t == "string" or t == "number" or t == "boolean" then
-                        parts[i] = tostring(a)
-                    elseif t == "Instance" then
-                        parts[i] = "<Inst:" .. path(a) .. ">"
-                    elseif t == "table" then
-                        local ks = {}
-                        local cnt = 0
-                        for k, v in pairs(a) do
-                            cnt = cnt + 1
-                            if cnt > 8 then break end
-                            local vt = type(v)
-                            if vt == "string" or vt == "number" or vt == "boolean" then
-                                table.insert(ks, tostring(k) .. "=" .. tostring(v))
-                            else
-                                table.insert(ks, tostring(k) .. "=<" .. vt .. ">")
-                            end
-                        end
-                        parts[i] = "{" .. table.concat(ks, ",") .. "}"
-                    else
-                        parts[i] = "<" .. t .. ">"
-                    end
-                end
-                out(string.format("[FS] %s(%s)", path(self), table.concat(parts, ", ")))
-                return old(self, ...)
-            end)
-            hookfunction(old, new)
-        end)
-        if ok then hookedConns[remote] = true end
-    elseif remote:IsA("UnreliableRemoteEvent") then
-        local ok = pcall(function()
-            local old = remote.FireServer
-            local new = newcclosure(function(self, ...)
-                local args = {...}
-                local parts = {}
-                for i, a in ipairs(args) do
-                    local t = type(a)
-                    if t == "string" or t == "number" or t == "boolean" then
-                        parts[i] = tostring(a)
-                    elseif t == "Instance" then
-                        parts[i] = "<Inst:" .. path(a) .. ">"
-                    else
-                        parts[i] = "<" .. t .. ">"
-                    end
-                end
-                out(string.format("[UFS] %s(%s)", path(self), table.concat(parts, ", ")))
-                return old(self, ...)
-            end)
-            hookfunction(old, new)
-        end)
-        if ok then hookedConns[remote] = true end
-    end
-end
-
-local remotesRoot = RS:FindFirstChild("Remotes")
-if remotesRoot then
-    for _, d in ipairs(remotesRoot:GetDescendants()) do
-        if d:IsA("RemoteEvent") or d:IsA("UnreliableRemoteEvent") then
-            hookRemote(d)
-        end
-    end
-    out("Hooked remotes under RS.Remotes")
-end
-out("")
-
--- [3] Attribute watcher — watch ALL attributes on ALL Humanoid models + LocalPlayer + LocalPlayer.Character
-out("=== ATTRIBUTE WATCHER — watching for changes ===")
-local watcherConns = {}
-
-local function watchAttrs(inst, label)
-    if not inst then return end
-    local c = inst.AttributeChanged:Connect(function(attr)
-        local v = inst:GetAttribute(attr)
-        out(string.format("[ATTR] %s.%s = %s", label, attr, tostring(v)))
-    end)
-    table.insert(watcherConns, c)
-end
-
-watchAttrs(LP, "LP")
-if LP.Character then
-    watchAttrs(LP.Character, "LP.Char")
-    local h = LP.Character:FindFirstChildOfClass("Humanoid")
-    if h then watchAttrs(h, "LP.Hum") end
-end
 for _, d in ipairs(WS:GetDescendants()) do
     if d:IsA("Model") then
         local h = d:FindFirstChildOfClass("Humanoid")
         if h and d ~= LP.Character then
-            watchAttrs(d, path(d))
+            addModel(d)
         end
     end
 end
 
--- Also watch children added/removed on workspace to catch new models
-table.insert(watcherConns, WS.ChildAdded:Connect(function(child)
-    if child:IsA("Model") then
-        local h = child:FindFirstChildOfClass("Humanoid")
-        if h then watchAttrs(child, path(child)) end
+local cnt = 0
+for m, label in pairs(watched) do cnt = cnt + 1 end
+out(string.format("Watching %d models:", cnt))
+for m, label in pairs(watched) do out("  " .. label) end
+out("")
+
+local ATTRS = {
+    "ParryWindow", "IFrames", "EvasiveFrames", "Swinging", "SwingCommitted",
+    "Dashing", "Blocking", "ParryAnimating", "PostureBroken", "CurrentState",
+    "Posture", "CombatTag", "PlayerCombatTag", "CombatTagEnd",
+}
+local LP_ATTRS = {
+    "Stat_Parries", "Stat_PerfectParries", "Stat_Dodges",
+    "Souls", "Level", "EXP",
+}
+
+local prev = {}
+local t0 = tick()
+
+local function snap(v)
+    if type(v) == "number" then return string.format("%.2f", v) end
+    return tostring(v)
+end
+
+local function poll()
+    local t = tick() - t0
+    for m, label in pairs(watched) do
+        if m.Parent then
+            for _, a in ipairs(ATTRS) do
+                local cur = m:GetAttribute(a)
+                local key = label .. "|" .. a
+                if prev[key] ~= cur then
+                    local dur = ""
+                    if prev[key] ~= nil then
+                        local last = prev[key .. "_t"]
+                        if last then dur = string.format(" [dur=%.3fs]", t - last) end
+                    end
+                    out(string.format("[%.3f] %s.%s = %s%s", t, label, a, snap(cur), dur))
+                    prev[key] = cur
+                    prev[key .. "_t"] = t
+                end
+            end
+        end
     end
-end))
-out("Watching attributes on all humanoid models + LP")
+    for _, a in ipairs(LP_ATTRS) do
+        local cur = LP:GetAttribute(a)
+        local key = "LP|" .. a
+        if prev[key] ~= cur then
+            out(string.format("[%.3f] LP.%s = %s", t, a, snap(cur)))
+            prev[key] = cur
+        end
+    end
+end
+
+-- Seed initial values so we see deltas from the start
+poll()
+
+local conn = RSVC.Heartbeat:Connect(poll)
+
+out("")
+out("========== TEST (30s) ==========")
+out("Do these in order, ~1s between each:")
+out("  1. M1 once")
+out("  2. Wait 1s, M1 again")
+out("  3. Wait 1s, M1 third time")
+out("  4. Wait 2s, press R (heavy)")
+out("  5. Wait 2s, press Q (dash)")
+out("  6. Wait 2s, press Q then RMB within 100ms (dash cancel)")
+out("  7. Wait 2s, press RMB only (feint)")
+out("  8. Wait 2s, press F (parry)")
+out("  9. Wait 3s, press F again (test cooldown)")
+out(" 10. Walk to a dummy, let it swing at you, press F right before it hits")
+out(" 11. Walk to a dummy, let it swing at you, DON'T press F (see what happens when hit)")
+out("")
+out("Logging now...")
 out("")
 
--- [4] Live test instruction
-out("========== LIVE TEST (20s) ==========")
-out("Do these in order, one at a time, with ~1s between each:")
-out("  1. Press M1 (left click) — 3 separate clicks")
-out("  2. Press R (heavy attack) once")
-out("  3. Press Q (dash) once")
-out("  4. Press Q then RMB within 100ms (dash cancel)")
-out("  5. Press RMB (feint) once")
-out("  6. Press F (parry) once")
-out("  7. Press F again after 2s (test cooldown)")
-out("  8. Walk toward a dummy and let it hit you")
-out("  9. Press F when dummy hits (test parry success)")
-out("Watch the [FS] and [ATTR] lines — that's what I need.")
+task.wait(30)
+
+conn:Disconnect()
+
 out("")
-
-task.wait(20)
-
--- Cleanup
-for _, c in ipairs(watcherConns) do pcall(function() c:Disconnect() end) end
-out("========== END RECON v2 ==========")
+out("========== END RECON v3 ==========")
+out("Total lines: " .. #L)
 
 local text = table.concat(L, "\n")
 if writefile then
-    local ok = pcall(function() writefile("sakura_recon2.txt", text) end)
-    out("Saved to sakura_recon2.txt: " .. (ok and "OK" or "FAILED"))
-    if ok then
-        out("Copy with: print(readfile('sakura_recon2.txt'))")
+    local ok = pcall(function() writefile("sakura_recon3.txt", text) end)
+    out("Saved: " .. (ok and "OK" or "FAILED") .. " -> sakura_recon3.txt")
+    if ok and readfile then
+        out("Re-read: " .. #readfile("sakura_recon3.txt") .. " bytes")
     end
 end
-print("[RECON v2] Done.")
+print("[RECON v3] Done.")
