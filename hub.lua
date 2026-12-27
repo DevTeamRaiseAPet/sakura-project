@@ -1,156 +1,121 @@
---[[
-    SAKURA HUB
-    Blox Fruits - Sea Dungeon Companion
-    UI: rounded Sakura theme
-    Toggle UI: RightShift
+--// SAKURA SEA DUNGEON v2
+--// Blox Fruits | Experimental client-side automation
+--// RightShift = Toggle UI
 
-    Features:
-      - Dungeon / entrance / portal scanner
-      - Key and boss detection
-      - Optional ESP markers
-      - Auto-refresh scanner
-      - Manual two-key run tracker
-      - Six-dungeon fruit and boss guide
-      - Draggable interface
-      - Responsive UI scaling
-
-    This version uses client-visible Workspace objects.
-]]
-
---// SERVICES
+--==================================================
+-- SERVICES
+--==================================================
 
 local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
-local CoreGui = game:GetService("CoreGui")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local CoreGui = game:GetService("CoreGui")
 
-local Player = Players.LocalPlayer
+local LocalPlayer = Players.LocalPlayer
 
---// CONFIGURATION
-
-local Config = {
-    ScanInterval = 5,
-    AutoScan = true,
-    ESP = true,
-    Visible = true,
-    Keybind = Enum.KeyCode.RightShift
-}
+--==================================================
+-- CONFIG
+--==================================================
 
 local Theme = {
-    Background = Color3.fromRGB(17, 13, 25),
-    Sidebar = Color3.fromRGB(23, 18, 33),
-    Panel = Color3.fromRGB(30, 23, 43),
-    Card = Color3.fromRGB(38, 29, 52),
-    CardHover = Color3.fromRGB(49, 36, 64),
-    Accent = Color3.fromRGB(236, 145, 190),
-    AccentDark = Color3.fromRGB(176, 99, 150),
-    Text = Color3.fromRGB(250, 230, 242),
-    Muted = Color3.fromRGB(174, 153, 182),
-    Outline = Color3.fromRGB(76, 57, 84),
-    Green = Color3.fromRGB(134, 219, 171),
-    Yellow = Color3.fromRGB(247, 204, 129),
-    Red = Color3.fromRGB(245, 128, 148)
+    Background = Color3.fromRGB(19, 14, 27),
+    Panel = Color3.fromRGB(32, 24, 43),
+    Card = Color3.fromRGB(43, 32, 56),
+    Accent = Color3.fromRGB(238, 145, 190),
+    AccentDark = Color3.fromRGB(180, 103, 151),
+    Text = Color3.fromRGB(250, 231, 244),
+    Muted = Color3.fromRGB(171, 151, 181),
+    Green = Color3.fromRGB(123, 220, 167),
+    Red = Color3.fromRGB(236, 112, 137)
 }
 
---// DUNGEON DATABASE
+local DungeonOptions = {
+    "Skyward",
+    "Demonic",
+    "Crystal",
+    "Burning",
+    "Dragonic",
+    "Venom"
+}
 
-local Dungeons = {
-    {
-        Name = "SKYWARD",
-        Fruit = "Light",
-        Boss = "The Fallen Seraph",
-        Entrance = "Skyward Entrance"
+local BoatOptions = {
+    "Guardian",
+    "PirateSloop",
+    "PirateBrigade",
+    "PirateGrandBrigade"
+}
+
+local Bosses = {
+    Skyward = {
+        "Fallen Seraph",
+        "Terror of the Skies"
     },
-    {
-        Name = "SKYWARD",
-        Fruit = "Eagle",
-        Boss = "Terror of the Skies",
-        Entrance = "Skyward Entrance"
+
+    Demonic = {
+        "Silent Martyr",
+        "Abyss Walker"
     },
-    {
-        Name = "DEMONIC",
-        Fruit = "Pain",
-        Boss = "The Silent Martyr",
-        Entrance = "Demonic Entrance"
+
+    Crystal = {
+        "Frost Warden"
     },
-    {
-        Name = "DEMONIC",
-        Fruit = "Dark",
-        Boss = "The Abyss Walker",
-        Entrance = "Demonic Entrance"
+
+    Burning = {
+        "Ashen Tyrant"
     },
-    {
-        Name = "CRYSTAL",
-        Fruit = "Ice",
-        Boss = "The Frost Warden",
-        Entrance = "Crystal Entrance"
+
+    Dragonic = {
+        "Aetherion"
     },
-    {
-        Name = "BURNING",
-        Fruit = "Flame",
-        Boss = "The Ashen Tyrant",
-        Entrance = "Burning Entrance"
-    },
-    {
-        Name = "DRAGONIC",
-        Fruit = "Dragon",
-        Boss = "Aetherion",
-        Entrance = "Burning Entrance"
-    },
-    {
-        Name = "VENOM",
-        Fruit = "Venom",
-        Boss = "Noxious",
-        Entrance = "Demonic Entrance"
+
+    Venom = {
+        "Noxious"
     }
 }
 
-local KnownBosses = {
-    "The Fallen Seraph",
-    "Terror of the Skies",
-    "The Silent Martyr",
-    "The Abyss Walker",
-    "The Frost Warden",
-    "The Ashen Tyrant",
-    "Aetherion",
-    "Noxious"
+local Config = {
+    DungeonIndex = 1,
+    BoatIndex = 1,
+
+    TravelMode = "FLY",
+    BoatSpeed = 250,
+    FlyHeight = 85,
+
+    AttackDelay = 0.12,
+
+    AutoBuyBoat = true,
+    AutoScan = true,
+    AutoCombat = true,
+    AutoCollectKeys = true
 }
 
-local UpgradeableFruits = {
-    Dark = true,
-    Dragon = true,
-    Eagle = true,
-    Flame = true,
-    Ice = true,
-    Light = true,
-    Pain = true,
-    Venom = true
-}
+local SelectedDungeon = DungeonOptions[Config.DungeonIndex]
+local SelectedBoat = BoatOptions[Config.BoatIndex]
 
---// STATE
+local Alive = true
+local Active = false
 
-local Running = true
-local CurrentPage = "Overview"
+local BoatVelocity
+local BoatGyro
 
-local FoundObjects = {}
-local Markers = {}
+local IgnoredEntrances = {}
+local AttemptedKeys = {}
 
-local TimerStartedAt = nil
-local TimerElapsed = 0
-local LastRun = nil
-local KeysCollected = 0
+local CollectedKeys = 0
 
-local AutoScan = Config.AutoScan
-local ESPEnabled = Config.ESP
+--==================================================
+-- GUI UTILITIES
+--==================================================
 
---// UTILITY FUNCTIONS
+local function new(class, properties, parent)
+    local object = Instance.new(class)
 
-local function create(className, properties, parent)
-    local object = Instance.new(className)
-
-    for property, value in pairs(properties or {}) do
-        object[property] = value
+    for key, value in pairs(properties or {}) do
+        object[key] = value
     end
 
     object.Parent = parent
@@ -158,290 +123,116 @@ local function create(className, properties, parent)
     return object
 end
 
-local function round(object, radius)
-    create("UICorner", {
+local function corner(object, radius)
+    new("UICorner", {
         CornerRadius = UDim.new(0, radius or 12)
     }, object)
 end
 
-local function outline(object, color, transparency)
-    create("UIStroke", {
-        Color = color or Theme.Outline,
+local function stroke(object, color)
+    new("UIStroke", {
+        Color = color or Theme.Accent,
         Thickness = 1,
-        Transparency = transparency or 0
+        Transparency = 0.55
     }, object)
 end
 
-local function tween(object, properties, duration)
-    TweenService:Create(
-        object,
-        TweenInfo.new(
-            duration or 0.2,
-            Enum.EasingStyle.Quart,
-            Enum.EasingDirection.Out
-        ),
-        properties
-    ):Play()
-end
-
-local function label(parent, text, size, color, position, dimensions)
-    return create("TextLabel", {
+local function makeLabel(parent, text, size, color, position, dimensions)
+    return new("TextLabel", {
         BackgroundTransparency = 1,
-        Text = text or "",
+        Text = text,
         Font = Enum.Font.GothamMedium,
-        TextSize = size or 13,
-        TextColor3 = color or Theme.Text,
+        TextSize = size,
+        TextColor3 = color,
         TextXAlignment = Enum.TextXAlignment.Left,
         TextYAlignment = Enum.TextYAlignment.Center,
-        Position = position or UDim2.new(),
-        Size = dimensions or UDim2.new(1, 0, 0, 24),
+        Position = position,
+        Size = dimensions,
         TextWrapped = true
     }, parent)
 end
 
-local function button(parent, text, callback, width)
-    local btn = create("TextButton", {
-        BackgroundColor3 = Theme.Card,
-        AutoButtonColor = false,
-        Text = text,
-        Font = Enum.Font.GothamSemibold,
-        TextSize = 12,
-        TextColor3 = Theme.Text,
-        Size = UDim2.new(width or 1, 0, 0, 36)
-    }, parent)
+--==================================================
+-- GUI
+--==================================================
 
-    round(btn, 11)
-    outline(btn)
-
-    btn.MouseEnter:Connect(function()
-        tween(btn, {
-            BackgroundColor3 = Theme.CardHover
-        })
-    end)
-
-    btn.MouseLeave:Connect(function()
-        tween(btn, {
-            BackgroundColor3 = Theme.Card
-        })
-    end)
-
-    btn.Activated:Connect(function()
-        if callback then
-            callback(btn)
-        end
-    end)
-
-    return btn
-end
-
-local function clearChildren(parent)
-    for _, child in ipairs(parent:GetChildren()) do
-        child:Destroy()
-    end
-end
-
-local function notify(message)
-    if not Running then
-        return
-    end
-
-    local notification = create("Frame", {
-        BackgroundColor3 = Theme.Card,
-        Size = UDim2.fromOffset(270, 54),
-        Position = UDim2.new(1, 290, 0, 25),
-        AnchorPoint = Vector2.new(1, 0)
-    }, ScreenGui)
-
-    round(notification, 13)
-    outline(notification, Theme.Accent)
-
-    create("Frame", {
-        BackgroundColor3 = Theme.Accent,
-        BorderSizePixel = 0,
-        Size = UDim2.new(0, 3, 0.6, 0),
-        Position = UDim2.new(0, 0, 0.2, 0)
-    }, notification)
-
-    label(
-        notification,
-        "SAKURA  /  NOTIFICATION",
-        9,
-        Theme.Accent,
-        UDim2.new(0, 13, 0, 5),
-        UDim2.new(1, -22, 0, 15)
-    )
-
-    label(
-        notification,
-        message,
-        11,
-        Theme.Text,
-        UDim2.new(0, 13, 0, 23),
-        UDim2.new(1, -22, 0, 24)
-    )
-
-    tween(notification, {
-        Position = UDim2.new(1, -20, 0, 25)
-    }, 0.35)
-
-    task.delay(2.7, function()
-        if notification.Parent then
-            tween(notification, {
-                Position = UDim2.new(1, 290, 0, 25)
-            }, 0.3)
-
-            task.wait(0.35)
-
-            if notification.Parent then
-                notification:Destroy()
-            end
-        end
-    end)
-end
-
---// GUI ROOT
-
-local ScreenGui = create("ScreenGui", {
-    Name = "SakuraSeaDungeonHub",
+local ScreenGui = new("ScreenGui", {
+    Name = "SakuraSeaDungeon",
     ResetOnSpawn = false,
-    IgnoreGuiInset = true,
-    ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    IgnoreGuiInset = true
 }, nil)
 
-local guiParent
+local guiParent = LocalPlayer:WaitForChild("PlayerGui")
 
 pcall(function()
-    if typeof(gethui) == "function" then
+    if type(gethui) == "function" then
         guiParent = gethui()
     end
 end)
 
-if not guiParent then
-    guiParent = CoreGui
-end
-
 ScreenGui.Parent = guiParent
 
---// MAIN WINDOW
-
-local Main = create("Frame", {
+local Main = new("Frame", {
     Name = "Main",
+    Size = UDim2.fromOffset(410, 290),
+    Position = UDim2.new(0.5, -205, 0.5, -145),
     BackgroundColor3 = Theme.Background,
-    Size = UDim2.fromOffset(720, 500),
-    Position = UDim2.new(0.5, -360, 0.5, -250),
-    ClipsDescendants = true
+    BorderSizePixel = 0
 }, ScreenGui)
 
-round(Main, 19)
-outline(Main, Theme.Outline)
+corner(Main, 19)
+stroke(Main, Theme.Accent)
 
-local Scale = create("UIScale", {
-    Scale = 1
+local Header = new("Frame", {
+    Size = UDim2.new(1, 0, 0, 58),
+    BackgroundColor3 = Theme.Panel,
+    BorderSizePixel = 0
 }, Main)
 
-local Camera = Workspace.CurrentCamera
+corner(Header, 17)
 
-local function updateScale()
-    if not Camera then
-        return
-    end
-
-    local viewport = Camera.ViewportSize
-
-    Scale.Scale = math.clamp(
-        math.min(viewport.X / 900, viewport.Y / 650),
-        0.65,
-        1
-    )
-end
-
-updateScale()
-
-if Camera then
-    Camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
-end
-
---// HEADER
-
-local Header = create("Frame", {
-    BackgroundColor3 = Theme.Sidebar,
-    Size = UDim2.new(1, 0, 0, 55)
-}, Main)
-
-label(
+makeLabel(
     Header,
     "SAKURA",
-    19,
+    20,
     Theme.Accent,
-    UDim2.new(0, 20, 0, 7),
-    UDim2.fromOffset(115, 23)
+    UDim2.fromOffset(17, 7),
+    UDim2.fromOffset(120, 25)
 )
 
-label(
+makeLabel(
     Header,
-    "SEA DUNGEON HUB  /  BETA",
+    "SEA DUNGEON AUTOMATION",
     9,
     Theme.Muted,
-    UDim2.new(0, 21, 0, 31),
+    UDim2.fromOffset(19, 32),
     UDim2.fromOffset(200, 15)
 )
 
-local StatusDot = create("Frame", {
+local StatusDot = new("Frame", {
     BackgroundColor3 = Theme.Green,
-    Size = UDim2.fromOffset(7, 7),
-    Position = UDim2.new(1, -110, 0, 24)
+    Size = UDim2.fromOffset(8, 8),
+    Position = UDim2.new(1, -24, 0, 25)
 }, Header)
 
-round(StatusDot, 10)
+corner(StatusDot, 10)
 
-label(
-    Header,
-    "CLIENT ACTIVE",
-    9,
-    Theme.Muted,
-    UDim2.new(1, -96, 0, 16),
-    UDim2.fromOffset(85, 24)
-)
-
-local CloseButton = button(
-    Header,
-    "×",
-    function()
-        Main.Visible = false
-        Config.Visible = false
-    end,
-    0
-)
-
-CloseButton.Size = UDim2.fromOffset(32, 32)
-CloseButton.Position = UDim2.new(1, -44, 0, 11)
-CloseButton.TextSize = 19
-CloseButton.TextColor3 = Theme.Accent
-
---// DRAGGING
+-- Draggable window
 
 local dragging = false
 local dragStart
 local startPosition
 
 Header.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
         dragging = true
         dragStart = input.Position
         startPosition = Main.Position
     end
 end)
 
-UIS.InputChanged:Connect(function(input)
-    if not dragging then
-        return
-    end
-
-    if input.UserInputType == Enum.UserInputType.MouseMovement
-        or input.UserInputType == Enum.UserInputType.Touch then
-
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
         local delta = input.Position - dragStart
 
         Main.Position = UDim2.new(
@@ -453,325 +244,175 @@ UIS.InputChanged:Connect(function(input)
     end
 end)
 
-UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
         dragging = false
     end
 end)
 
---// SIDEBAR
-
-local Sidebar = create("Frame", {
-    BackgroundColor3 = Theme.Sidebar,
-    Position = UDim2.fromOffset(12, 65),
-    Size = UDim2.new(0, 142, 1, -77)
-}, Main)
-
-round(Sidebar, 14)
-
-label(
-    Sidebar,
-    "NAVIGATION",
-    9,
-    Theme.Muted,
-    UDim2.new(0, 13, 0, 14),
-    UDim2.new(1, -25, 0, 20)
-)
-
---// CONTENT
-
-local Content = create("Frame", {
+local Content = new("Frame", {
     BackgroundTransparency = 1,
-    Position = UDim2.fromOffset(164, 65),
-    Size = UDim2.new(1, -176, 1, -77)
+    Position = UDim2.fromOffset(15, 72),
+    Size = UDim2.new(1, -30, 1, -85)
 }, Main)
 
-local Pages = {}
-local TabButtons = {}
-
-local function createPage(name)
-    local page = create("ScrollingFrame", {
-        Name = name,
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        Size = UDim2.fromScale(1, 1),
-        CanvasSize = UDim2.new(),
-        AutomaticCanvasSize = Enum.AutomaticSize.Y,
-        ScrollBarThickness = 3,
-        ScrollBarImageColor3 = Theme.Accent,
-        Visible = false
+local function makeButton(text, y, callback)
+    local btn = new("TextButton", {
+        BackgroundColor3 = Theme.Card,
+        Size = UDim2.new(1, 0, 0, 37),
+        Position = UDim2.fromOffset(0, y),
+        Text = text,
+        TextColor3 = Theme.Text,
+        TextSize = 11,
+        Font = Enum.Font.GothamSemibold,
+        AutoButtonColor = false
     }, Content)
 
-    create("UIPadding", {
-        PaddingTop = UDim.new(0, 4),
-        PaddingBottom = UDim.new(0, 8),
-        PaddingLeft = UDim.new(0, 4),
-        PaddingRight = UDim.new(0, 7)
-    }, page)
+    corner(btn, 11)
+    stroke(btn)
 
-    create("UIListLayout", {
-        Padding = UDim.new(0, 10),
-        SortOrder = Enum.SortOrder.LayoutOrder
-    }, page)
+    btn.MouseEnter:Connect(function()
+        TweenService:Create(
+            btn,
+            TweenInfo.new(0.15),
+            {BackgroundColor3 = Theme.AccentDark}
+        ):Play()
+    end)
 
-    Pages[name] = page
+    btn.MouseLeave:Connect(function()
+        TweenService:Create(
+            btn,
+            TweenInfo.new(0.15),
+            {BackgroundColor3 = Theme.Card}
+        ):Play()
+    end)
 
-    return page
+    btn.Activated:Connect(callback)
+
+    return btn
 end
 
-local function card(parent, title, description, height)
-    local panel = create("Frame", {
-        BackgroundColor3 = Theme.Panel,
-        Size = UDim2.new(1, 0, 0, height or 100)
-    }, parent)
-
-    round(panel, 14)
-    outline(panel)
-
-    label(
-        panel,
-        title,
-        13,
-        Theme.Accent,
-        UDim2.new(0, 14, 0, 9),
-        UDim2.new(1, -28, 0, 23)
-    )
-
-    label(
-        panel,
-        description,
-        11,
-        Theme.Muted,
-        UDim2.new(0, 14, 0, 34),
-        UDim2.new(1, -28, 1, -42)
-    )
-
-    return panel
-end
-
-local function actionRow(parent, definitions)
-    local row = create("Frame", {
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 40)
-    }, parent)
-
-    local count = #definitions
-    local spacing = 8
-    local buttonWidth = (1 - spacing * (count - 1) / 100) / count
-
-    for index, definition in ipairs(definitions) do
-        local btn = button(
-            row,
-            definition.Text,
-            definition.Callback,
-            buttonWidth
-        )
-
-        btn.Position = UDim2.new(
-            (index - 1) * buttonWidth,
-            (index - 1) * spacing,
-            0,
-            0
-        )
-    end
-
-    return row
-end
-
-local function showPage(name)
-    CurrentPage = name
-
-    for pageName, page in pairs(Pages) do
-        page.Visible = pageName == name
-    end
-
-    for pageName, tab in pairs(TabButtons) do
-        local selected = pageName == name
-
-        tween(tab, {
-            BackgroundColor3 = selected
-                and Theme.AccentDark
-                or Theme.Card
-        })
-
-        tab.TextColor3 = selected
-            and Theme.Text
-            or Theme.Muted
-    end
-end
-
-local function createTab(name, index)
-    local tab = button(Sidebar, name, function()
-        showPage(name)
-    end, 1)
-
-    tab.Size = UDim2.new(1, -16, 0, 35)
-    tab.Position = UDim2.new(0, 8, 0, 43 + (index - 1) * 42)
-    tab.TextXAlignment = Enum.TextXAlignment.Left
-    tab.TextSize = 11
-
-    local padding = create("UIPadding", {
-        PaddingLeft = UDim.new(0, 12)
-    }, tab)
-
-    TabButtons[name] = tab
-end
-
---// PAGES
-
-local Overview = createPage("Overview")
-local Scanner = createPage("Scanner")
-local FruitGuide = createPage("Fruit Guide")
-local RunTracker = createPage("Run Tracker")
-local Strategy = createPage("Strategy")
-local Settings = createPage("Settings")
-
-createTab("Overview", 1)
-createTab("Scanner", 2)
-createTab("Fruit Guide", 3)
-createTab("Run Tracker", 4)
-createTab("Strategy", 5)
-createTab("Settings", 6)
-
---// OVERVIEW
-
-card(
-    Overview,
-    "WELCOME TO SAKURA",
-    "A Sea Dungeon companion designed to keep your runs organized. Use the sidebar to access tracking, scanning and fruit information.",
-    93
+local Status = makeLabel(
+    Content,
+    "IDLE",
+    11,
+    Theme.Green,
+    UDim2.fromOffset(3, 0),
+    UDim2.new(1, -6, 0, 23)
 )
 
-local OverviewStatus = card(
-    Overview,
-    "PLAYER STATUS",
-    "Loading player information...",
-    106
+local Details = makeLabel(
+    Content,
+    "Select your dungeon and press START.",
+    10,
+    Theme.Muted,
+    UDim2.fromOffset(3, 23),
+    UDim2.new(1, -6, 0, 25)
 )
 
-local PlayerStatus = OverviewStatus:FindFirstChildOfClass("TextLabel")
+local DungeonButton
+local BoatButton
+local ModeButton
+local StartButton
 
-local function getPlayerFruit()
-    local data = Player:FindFirstChild("Data")
-
-    if data then
-        for _, name in ipairs({"DevilFruit", "Fruit"}) do
-            local value = data:FindFirstChild(name)
-
-            if value and value:IsA("StringValue") then
-                if value.Value ~= "" then
-                    return value.Value
-                end
-            end
-        end
-    end
-
-    return "Unknown"
+local function updateButtons()
+    DungeonButton.Text = "DUNGEON  /  " .. SelectedDungeon
+    BoatButton.Text = "BOAT  /  " .. SelectedBoat
+    ModeButton.Text = "MOVEMENT  /  " .. Config.TravelMode
 end
 
-local function updateOverview()
-    local fruit = getPlayerFruit()
-    local eligible = UpgradeableFruits[fruit] == true
+DungeonButton = makeButton("", 56, function()
+    if Active then return end
 
-    PlayerStatus.Text = string.format(
-        "Player: %s\nFruit: %s\nUpgrade reward eligibility: %s\nPlayers in server: %d",
-        Player.Name,
-        fruit,
-        eligible and "Eligible fruit" or
-            (fruit == "Unknown" and "Unknown" or "Reduced rewards"),
-        #Players:GetPlayers()
-    )
+    Config.DungeonIndex = Config.DungeonIndex % #DungeonOptions + 1
+    SelectedDungeon = DungeonOptions[Config.DungeonIndex]
+
+    updateButtons()
+end)
+
+BoatButton = makeButton("", 101, function()
+    if Active then return end
+
+    Config.BoatIndex = Config.BoatIndex % #BoatOptions + 1
+    SelectedBoat = BoatOptions[Config.BoatIndex]
+
+    updateButtons()
+end)
+
+ModeButton = makeButton("", 146, function()
+    if Active then return end
+
+    Config.TravelMode =
+        Config.TravelMode == "FLY"
+        and "FAST SAIL"
+        or "FLY"
+
+    updateButtons()
+end)
+
+StartButton = makeButton("START AUTOMATION", 191, function()
+    if Active then
+        Active = false
+        Status.Text = "STOPPING..."
+        Status.TextColor3 = Theme.Red
+        StartButton.Text = "START AUTOMATION"
+    else
+        Active = true
+        Status.Text = "INITIALIZING..."
+        Status.TextColor3 = Theme.Accent
+        StartButton.Text = "STOP AUTOMATION"
+
+        task.spawn(function()
+            -- Defined below
+        end)
+    end
+end)
+
+updateButtons()
+
+--==================================================
+-- STATUS
+--==================================================
+
+local function setStatus(text)
+    if not Alive then return end
+
+    Status.Text = text
 end
 
-updateOverview()
+local function setDetails(text)
+    if not Alive then return end
 
-card(
-    Overview,
-    "SEA DUNGEON FLOW",
-    "01 / Find an entrance in the Third Sea\n02 / Defeat the player copies\n03 / Enter the opened portal\n04 / Collect two keys\n05 / Extract or challenge the boss",
-    143
-)
-
-card(
-    Overview,
-    "IMPORTANT",
-    "A party can contain up to four players. Failed boss attempts cost half the accumulated rewards. The grade improves with faster key collection.",
-    105
-)
-
---// SCANNER
-
-local ScannerStatus = card(
-    Scanner,
-    "SCANNER STATUS",
-    "Waiting for first scan...",
-    75
-)
-
-local ScannerStatusText = ScannerStatus:FindFirstChildOfClass("TextLabel")
-
-local ScanResults = card(
-    Scanner,
-    "DETECTED OBJECTS",
-    "Nothing scanned yet.",
-    200
-)
-
-local ScanResultsText = ScanResults:FindFirstChildOfClass("TextLabel")
-ScanResultsText.TextYAlignment = Enum.TextYAlignment.Top
-
-local function getCharacterRoot()
-    local character = Player.Character
-
-    if not character then
-        return nil
-    end
-
-    return character:FindFirstChild("HumanoidRootPart")
+    Details.Text = text
 end
 
-local function classifyName(name, isModel)
-    local lower = string.lower(name)
-
-    for _, boss in ipairs(KnownBosses) do
-        if string.find(lower, string.lower(boss), 1, true) then
-            return "BOSS"
-        end
-    end
-
-    if string.find(lower, "entrance", 1, true) then
-        return "ENTRANCE"
-    end
-
-    if string.find(lower, "portal", 1, true) then
-        return "PORTAL"
-    end
-
-    if string.find(lower, "key", 1, true) then
-        return "KEY"
-    end
-
-    if isModel then
-        for _, dungeon in ipairs({
-            "skyward",
-            "demonic",
-            "crystal",
-            "burning",
-            "dragonic",
-            "venom"
-        }) do
-            if string.find(lower, dungeon, 1, true) then
-                return "DUNGEON"
-            end
-        end
-    end
-
-    return nil
+local function isRunning()
+    return Active and Alive
 end
 
-local function getObjectPart(object)
+--==================================================
+-- CHARACTER
+--==================================================
+
+local function getCharacter()
+    return LocalPlayer.Character
+end
+
+local function getHumanoid()
+    local character = getCharacter()
+
+    return character and character:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot()
+    local character = getCharacter()
+
+    return character and character:FindFirstChild("HumanoidRootPart")
+end
+
+local function getPart(object)
+    if not object then return nil end
+
     if object:IsA("BasePart") then
         return object
     end
@@ -781,583 +422,1061 @@ local function getObjectPart(object)
             or object:FindFirstChildWhichIsA("BasePart", true)
     end
 
-    return nil
+    return object:FindFirstAncestorWhichIsA("BasePart")
 end
 
-local function hasClassifiedAncestor(object)
-    local current = object.Parent
+local function movePlayerTo(position)
+    local root = getRoot()
 
-    while current and current ~= Workspace do
-        if current:IsA("Model") or current:IsA("BasePart") then
-            if classifyName(current.Name, current:IsA("Model")) then
-                return true
-            end
+    if not root then return false end
+
+    root.CFrame = CFrame.new(position + Vector3.new(0, 4, 0))
+
+    return true
+end
+
+--==================================================
+-- NAME MATCHING
+--==================================================
+
+local function contains(text, token)
+    return string.find(
+        string.lower(tostring(text)),
+        string.lower(token),
+        1,
+        true
+    ) ~= nil
+end
+
+local function containsDescendantName(object, token)
+    if contains(object.Name, token) then
+        return true
+    end
+
+    for _, child in ipairs(object:GetDescendants()) do
+        if contains(child.Name, token) then
+            return true
         end
-
-        current = current.Parent
     end
 
     return false
 end
 
-local function clearMarkers()
-    for _, marker in ipairs(Markers) do
-        if marker and marker.Parent then
-            marker:Destroy()
-        end
+local function entranceMatches(object)
+    local target = SelectedDungeon
+
+    if target == "Skyward" then
+        return containsDescendantName(object, "skyward")
+            and containsDescendantName(object, "entrance")
     end
 
-    table.clear(Markers)
+    if target == "Demonic" then
+        return containsDescendantName(object, "demonic")
+            and containsDescendantName(object, "entrance")
+            and not containsDescendantName(object, "venom")
+            and not containsDescendantName(object, "skull")
+    end
+
+    if target == "Crystal" then
+        return containsDescendantName(object, "crystal")
+            and containsDescendantName(object, "entrance")
+    end
+
+    if target == "Burning" then
+        return containsDescendantName(object, "burning")
+            and containsDescendantName(object, "entrance")
+    end
+
+    if target == "Dragonic" then
+        return containsDescendantName(object, "dragonic")
+            or (
+                containsDescendantName(object, "burning")
+                and containsDescendantName(object, "entrance")
+            )
+    end
+
+    if target == "Venom" then
+        return containsDescendantName(object, "venom")
+            or (
+                containsDescendantName(object, "demonic")
+                and containsDescendantName(object, "skull")
+            )
+    end
+
+    return false
 end
 
-local function getKindColor(kind)
-    if kind == "ENTRANCE" then
-        return Theme.Accent
-    elseif kind == "PORTAL" then
-        return Color3.fromRGB(174, 143, 255)
-    elseif kind == "KEY" then
-        return Theme.Green
-    elseif kind == "BOSS" then
-        return Theme.Red
-    else
-        return Theme.Yellow
-    end
-end
+--==================================================
+-- DUNGEON SCANNER
+--==================================================
 
-local function createMarker(entry)
-    if not entry.Object or not entry.Object.Parent then
-        return
-    end
+local function findDungeonEntrance()
+    local candidates = {}
+    local seen = {}
 
-    local color = getKindColor(entry.Kind)
-
-    local highlight = create("Highlight", {
-        Adornee = entry.Object,
-        FillColor = color,
-        OutlineColor = color,
-        FillTransparency = 0.78,
-        OutlineTransparency = 0.1,
-        DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    }, ScreenGui)
-
-    table.insert(Markers, highlight)
-
-    local billboard = create("BillboardGui", {
-        Adornee = entry.Part,
-        AlwaysOnTop = true,
-        Size = UDim2.fromOffset(170, 35),
-        StudsOffset = Vector3.new(0, 3, 0),
-        MaxDistance = 1500
-    }, ScreenGui)
-
-    table.insert(Markers, billboard)
-
-    local background = create("Frame", {
-        BackgroundColor3 = Theme.Background,
-        BackgroundTransparency = 0.12,
-        Size = UDim2.fromScale(1, 1)
-    }, billboard)
-
-    round(background, 9)
-    outline(background, color)
-
-    label(
-        background,
-        entry.Kind .. "  /  " .. entry.Name,
-        10,
-        color,
-        UDim2.new(0, 7, 0, 0),
-        UDim2.new(1, -14, 1, 0)
-    )
-end
-
-local function updateScanText()
-    if not ScanResultsText then
-        return
-    end
-
-    local lines = {}
-
-    for index = 1, math.min(#FoundObjects, 12) do
-        local entry = FoundObjects[index]
-
-        table.insert(lines, string.format(
-            "%02d  [%s]  %s  /  %d studs",
-            index,
-            entry.Kind,
-            entry.Name,
-            math.floor(entry.Distance)
-        ))
-    end
-
-    if #FoundObjects == 0 then
-        ScanResultsText.Text =
-            "No matching objects found.\n\nTry scanning again inside the dungeon or near its entrance.\n\nObject names may differ from their displayed game names."
-    else
-        ScanResultsText.Text = table.concat(lines, "\n")
-    end
-
-    ScannerStatusText.Text = string.format(
-        "Last scan: %s\nDetected: %d matching objects\nESP: %s  |  Auto scan: %s",
-        os.date("%H:%M:%S"),
-        #FoundObjects,
-        ESPEnabled and "ON" or "OFF",
-        AutoScan and "ON" or "OFF"
-    )
-end
-
-local function scanWorkspace()
-    if not Running then
-        return
-    end
-
-    local root = getCharacterRoot()
-
-    if not root then
-        ScannerStatusText.Text = "Waiting for character..."
-        return
-    end
-
-    table.clear(FoundObjects)
+    local root = getRoot()
+    local origin = root and root.Position or Vector3.zero
 
     for _, object in ipairs(Workspace:GetDescendants()) do
-        if object:IsA("Model") or object:IsA("BasePart") then
-            local kind = classifyName(object.Name, object:IsA("Model"))
+        if object:IsA("Model") then
+            if entranceMatches(object) and not IgnoredEntrances[object] then
+                local part = getPart(object)
 
-            if kind then
-                if not (object:IsA("BasePart") and hasClassifiedAncestor(object)) then
-                    local part = getObjectPart(object)
+                if part and not seen[object] then
+                    seen[object] = true
 
-                    if part then
-                        local distance = (root.Position - part.Position).Magnitude
-
-                        table.insert(FoundObjects, {
-                            Object = object,
-                            Part = part,
-                            Name = object.Name,
-                            Kind = kind,
-                            Distance = distance
-                        })
-                    end
+                    table.insert(candidates, {
+                        Object = object,
+                        Part = part,
+                        Distance = (part.Position - origin).Magnitude
+                    })
                 end
             end
         end
     end
 
-    table.sort(FoundObjects, function(a, b)
+    table.sort(candidates, function(a, b)
         return a.Distance < b.Distance
     end)
 
-    clearMarkers()
+    return candidates[1]
+end
 
-    if ESPEnabled then
-        for _, entry in ipairs(FoundObjects) do
-            createMarker(entry)
+local function findPortal(position)
+    local best
+    local bestDistance = math.huge
+
+    for _, object in ipairs(Workspace:GetDescendants()) do
+        if object:IsA("Model") and containsDescendantName(object, "portal") then
+            local part = getPart(object)
+
+            if part then
+                local distance = (part.Position - position).Magnitude
+
+                if distance < bestDistance and distance < 1000 then
+                    bestDistance = distance
+                    best = object
+                end
+            end
         end
     end
 
-    updateScanText()
+    return best
 end
 
-local ScanNow = button(Scanner, "SCAN NOW", function()
-    scanWorkspace()
-    notify("Workspace scan completed.")
-end)
-
-local EspToggle = button(Scanner, "ESP: ON", function(btn)
-    ESPEnabled = not ESPEnabled
-
-    btn.Text = "ESP: " .. (ESPEnabled and "ON" or "OFF")
-
-    if ESPEnabled then
-        scanWorkspace()
-    else
-        clearMarkers()
-    end
-end)
-
-local AutoToggle = button(Scanner, "AUTO SCAN: ON", function(btn)
-    AutoScan = not AutoScan
-
-    btn.Text = "AUTO SCAN: " .. (AutoScan and "ON" or "OFF")
-end)
-
-actionRow(Scanner, {
-    {
-        Text = "SCAN NOW",
-        Callback = function()
-            scanWorkspace()
-            notify("Scan completed.")
-        end
-    },
-    {
-        Text = "ESP: ON",
-        Callback = function(btn)
-            ESPEnabled = not ESPEnabled
-
-            btn.Text = "ESP: " .. (ESPEnabled and "ON" or "OFF")
-
-            if ESPEnabled then
-                scanWorkspace()
-            else
-                clearMarkers()
-            end
-        end
-    }
-})
-
-actionRow(Scanner, {
-    {
-        Text = "AUTO SCAN: ON",
-        Callback = function(btn)
-            AutoScan = not AutoScan
-            btn.Text = "AUTO SCAN: " .. (AutoScan and "ON" or "OFF")
-        end
-    },
-    {
-        Text = "CLEAR MARKERS",
-        Callback = function()
-            clearMarkers()
-            notify("Markers cleared.")
-        end
-    }
-})
-
---// FRUIT GUIDE
-
-card(
-    FruitGuide,
-    "PRISMATIC FRUIT ROUTES",
-    "The required fruit must match the corresponding dungeon boss to obtain its Prismatic Shard.",
-    73
-)
-
-local function addFruitEntry(fruit, dungeon, boss)
-    local entry = create("Frame", {
-        BackgroundColor3 = Theme.Panel,
-        Size = UDim2.new(1, 0, 0, 65)
-    }, FruitGuide)
-
-    round(entry, 12)
-    outline(entry)
-
-    label(
-        entry,
-        fruit,
-        13,
-        Theme.Accent,
-        UDim2.new(0, 13, 0, 7),
-        UDim2.new(0.35, 0, 0, 20)
-    )
-
-    label(
-        entry,
-        dungeon .. "  /  " .. boss,
-        10,
-        Theme.Text,
-        UDim2.new(0, 13, 0, 31),
-        UDim2.new(1, -25, 0, 23)
-    )
-end
-
-addFruitEntry("LIGHT", "SKYWARD", "The Fallen Seraph")
-addFruitEntry("EAGLE", "SKYWARD", "Terror of the Skies")
-addFruitEntry("PAIN", "DEMONIC", "The Silent Martyr")
-addFruitEntry("DARK", "DEMONIC", "The Abyss Walker")
-addFruitEntry("ICE", "CRYSTAL", "The Frost Warden")
-addFruitEntry("FLAME", "BURNING", "The Ashen Tyrant")
-addFruitEntry("DRAGON", "DRAGONIC", "Aetherion")
-addFruitEntry("VENOM", "VENOM", "Noxious")
-
-card(
-    FruitGuide,
-    "SPECIAL ENTRANCES",
-    "DRAGONIC: Appears through Burning when the portal becomes diamond-shaped.\n\nVENOM: Appears through Demonic, identifiable by its purple skull appearance.\n\nThe matching fruit is recommended for each special dungeon.",
-    120
-)
-
-card(
-    FruitGuide,
-    "REWARD ELIGIBILITY",
-    "Upgradeable fruits: Dark, Dragon, Eagle, Flame, Ice, Light, Pain and Venom.\n\nThe current guide reports a 50% reward reduction when using another fruit.",
-    105
-)
-
---// RUN TRACKER
-
-local TimerDisplay = create("Frame", {
-    BackgroundColor3 = Theme.Panel,
-    Size = UDim2.new(1, 0, 0, 125)
-}, RunTracker)
-
-round(TimerDisplay, 15)
-outline(TimerDisplay)
-
-label(
-    TimerDisplay,
-    "CURRENT DUNGEON RUN",
-    10,
-    Theme.Muted,
-    UDim2.new(0, 14, 0, 12),
-    UDim2.new(1, -28, 0, 20)
-)
-
-local TimerText = label(
-    TimerDisplay,
-    "00:00.0",
-    34,
-    Theme.Accent,
-    UDim2.new(0, 14, 0, 37),
-    UDim2.new(1, -28, 0, 55)
-)
-
-local TimerStateText = label(
-    TimerDisplay,
-    "NOT STARTED",
-    9,
-    Theme.Muted,
-    UDim2.new(0, 15, 0, 96),
-    UDim2.new(1, -28, 0, 17)
-)
-
-local function getElapsed()
-    if TimerStartedAt then
-        return TimerElapsed + (os.clock() - TimerStartedAt)
+local function portalMatchesSelection(portal, entrance)
+    if SelectedDungeon == "Dragonic" then
+        return containsDescendantName(portal, "diamond")
+            or containsDescendantName(portal, "dragonic")
+            or containsDescendantName(portal, "aetherion")
+            or containsDescendantName(entrance, "dragonic")
+            or containsDescendantName(entrance, "diamond")
     end
 
-    return TimerElapsed
+    if SelectedDungeon == "Venom" then
+        return containsDescendantName(portal, "venom")
+            or containsDescendantName(portal, "skull")
+            or containsDescendantName(portal, "noxious")
+            or containsDescendantName(entrance, "venom")
+            or containsDescendantName(entrance, "skull")
+    end
+
+    return true
 end
 
-local function formatTime(seconds)
-    local minutes = math.floor(seconds / 60)
-    local wholeSeconds = math.floor(seconds % 60)
-    local tenths = math.floor((seconds % 1) * 10)
+--==================================================
+-- INTERACTIONS
+--==================================================
 
-    return string.format(
-        "%02d:%02d.%d",
-        minutes,
-        wholeSeconds,
-        tenths
+local function interact(object)
+    if not object then return end
+
+    for _, child in ipairs(object:GetDescendants()) do
+        if child:IsA("ProximityPrompt") then
+            pcall(function()
+                if type(fireproximityprompt) == "function" then
+                    fireproximityprompt(child, 1, true)
+                else
+                    child:InputHoldBegin()
+                    task.wait(math.max(child.HoldDuration, 0.1))
+                    child:InputHoldEnd()
+                end
+            end)
+        end
+
+        if child:IsA("ClickDetector") then
+            pcall(function()
+                if type(fireclickdetector) == "function" then
+                    fireclickdetector(child)
+                end
+            end)
+        end
+    end
+
+    local part = getPart(object)
+    local root = getRoot()
+
+    if part and root then
+        if type(firetouchinterest) == "function" then
+            pcall(function()
+                firetouchinterest(root, part, 0)
+                task.wait(0.08)
+                firetouchinterest(root, part, 1)
+            end)
+        end
+    end
+end
+
+--==================================================
+-- BOAT SYSTEM
+--==================================================
+
+local function getBoatFolder()
+    return Workspace:FindFirstChild("Boats")
+end
+
+local function getPlayerBoat()
+    local boats = getBoatFolder()
+
+    if not boats then return nil end
+
+    for _, boat in ipairs(boats:GetChildren()) do
+        local owner = boat:FindFirstChild("Owner", true)
+
+        if owner then
+            local value = tostring(owner.Value)
+
+            if value == LocalPlayer.Name
+                or value == tostring(LocalPlayer.UserId) then
+
+                return boat
+            end
+        end
+    end
+
+    return nil
+end
+
+local function getBoatSeat(boat)
+    if not boat then return nil end
+
+    return boat:FindFirstChildWhichIsA("VehicleSeat", true)
+        or boat:FindFirstChild("VehicleSeat", true)
+end
+
+local function buyBoat()
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+
+    if not remotes then
+        return false
+    end
+
+    local comm = remotes:FindFirstChild("CommF_")
+
+    if not comm then
+        return false
+    end
+
+    local success, result = pcall(function()
+        return comm:InvokeServer("BuyBoat", SelectedBoat)
+    end)
+
+    return success, result
+end
+
+local function configureBoat(seat)
+    if not seat then return end
+
+    pcall(function()
+        seat.MaxSpeed = Config.BoatSpeed
+        seat.Torque = 0.2
+        seat.TurnSpeed = 5
+    end)
+end
+
+local function stopBoatMovement()
+    if BoatVelocity then
+        BoatVelocity:Destroy()
+        BoatVelocity = nil
+    end
+
+    if BoatGyro then
+        BoatGyro:Destroy()
+        BoatGyro = nil
+    end
+end
+
+local function boardBoat(boat)
+    local humanoid = getHumanoid()
+    local root = getRoot()
+    local seat = getBoatSeat(boat)
+
+    if not humanoid or not root or not seat then
+        return false
+    end
+
+    configureBoat(seat)
+
+    if seat.Occupant ~= humanoid then
+        root.CFrame = seat.CFrame * CFrame.new(0, 4, 0)
+
+        task.wait(0.35)
+
+        pcall(function()
+            seat:Sit(humanoid)
+        end)
+
+        task.wait(1)
+    end
+
+    return humanoid.Sit or seat.Occupant == humanoid
+end
+
+local function moveBoatTo(targetPosition, interruptSearch)
+    local boat = getPlayerBoat()
+    local seat = getBoatSeat(boat)
+
+    if not boat or not seat then
+        return false
+    end
+
+    configureBoat(seat)
+    stopBoatMovement()
+
+    BoatVelocity = Instance.new("BodyVelocity")
+    BoatVelocity.Name = "SakuraBoatVelocity"
+    BoatVelocity.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+    BoatVelocity.P = 90000
+    BoatVelocity.Parent = seat
+
+    BoatGyro = Instance.new("BodyGyro")
+    BoatGyro.Name = "SakuraBoatGyro"
+    BoatGyro.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
+    BoatGyro.P = 90000
+    BoatGyro.Parent = seat
+
+    local destinationY =
+        Config.TravelMode == "FLY"
+        and math.max(targetPosition.Y, Config.FlyHeight)
+        or seat.Position.Y
+
+    local destination = Vector3.new(
+        targetPosition.X,
+        destinationY,
+        targetPosition.Z
     )
-end
 
-local function updateTimer()
-    TimerText.Text = formatTime(getElapsed())
+    local found
 
-    TimerStateText.Text = TimerStartedAt
-        and "RUN IN PROGRESS"
-        or "TIMER PAUSED"
-end
+    while isRunning() and seat.Parent do
+        if interruptSearch and Config.AutoScan then
+            found = findDungeonEntrance()
 
-actionRow(RunTracker, {
-    {
-        Text = "START / RESUME",
-        Callback = function()
-            if not TimerStartedAt then
-                TimerStartedAt = os.clock()
-                notify("Dungeon timer started.")
+            if found then
+                break
             end
-
-            updateTimer()
         end
-    },
-    {
-        Text = "PAUSE",
-        Callback = function()
-            if TimerStartedAt then
-                TimerElapsed = getElapsed()
-                TimerStartedAt = nil
-            end
 
-            updateTimer()
+        local delta = destination - seat.Position
+
+        if Config.TravelMode == "FAST SAIL" then
+            delta = Vector3.new(delta.X, 0, delta.Z)
         end
-    }
-})
 
-actionRow(RunTracker, {
-    {
-        Text = "RESET RUN",
-        Callback = function()
-            TimerStartedAt = nil
-            TimerElapsed = 0
-            KeysCollected = 0
-            updateTimer()
-            notify("Run tracker reset.")
+        if delta.Magnitude <= 35 then
+            break
         end
-    },
-    {
-        Text = "BANK / EXTRACT",
-        Callback = function()
-            local elapsed = getElapsed()
 
-            LastRun = {
-                Time = elapsed,
-                Keys = KeysCollected
-            }
+        local direction = delta.Unit
 
-            TimerElapsed = elapsed
-            TimerStartedAt = nil
+        BoatVelocity.Velocity = direction * Config.BoatSpeed
 
-            updateTimer()
-            notify("Run recorded: " .. formatTime(elapsed))
-        end
-    }
-})
-
-local KeyDisplay = card(
-    RunTracker,
-    "KEY PROGRESS",
-    "Keys collected: 0 / 2\n\nUse the buttons when you actually collect a key.",
-    92
-)
-
-local KeyText = KeyDisplay:FindFirstChildOfClass("TextLabel")
-
-actionRow(RunTracker, {
-    {
-        Text = "KEY 1",
-        Callback = function()
-            KeysCollected = math.min(KeysCollected + 1, 2)
-
-            KeyText.Text = string.format(
-                "Keys collected: %d / 2\n\n%s",
-                KeysCollected,
-                KeysCollected == 2
-                    and "Both keys collected. Choose whether to extract or challenge the boss."
-                    or "Continue collecting dungeon keys."
+        if direction.Magnitude > 0 then
+            BoatGyro.CFrame = CFrame.lookAt(
+                seat.Position,
+                seat.Position + direction
             )
         end
-    },
-    {
-        Text = "KEY 2",
-        Callback = function()
-            KeysCollected = math.min(KeysCollected + 1, 2)
 
-            KeyText.Text = string.format(
-                "Keys collected: %d / 2\n\n%s",
-                KeysCollected,
-                KeysCollected == 2
-                    and "Both keys collected. Choose whether to extract or challenge the boss."
-                    or "Continue collecting dungeon keys."
-            )
+        task.wait(0.08)
+    end
+
+    stopBoatMovement()
+
+    return found or true
+end
+
+--==================================================
+-- SEARCH PATTERN
+--==================================================
+
+local function searchForDungeon()
+    setStatus("SEARCHING FOR DUNGEON")
+    setDetails("Scanning the Third Sea for " .. SelectedDungeon)
+
+    local boat = getPlayerBoat()
+
+    if not boat and Config.AutoBuyBoat then
+        setStatus("BUYING BOAT")
+
+        buyBoat()
+
+        for _ = 1, 30 do
+            if not isRunning() then return nil end
+
+            boat = getPlayerBoat()
+
+            if boat then break end
+
+            task.wait(1)
         end
-    }
-})
+    end
 
-card(
-    RunTracker,
-    "GRADE INFORMATION",
-    "The grade depends on the time taken to obtain both keys. Exact grade thresholds and reward multipliers have not been verified, so this tracker does not invent an S/A/B grade.",
-    100
-)
+    if not boat then
+        setStatus("BOAT NOT FOUND")
+        return nil
+    end
 
---// STRATEGY
+    if not boardBoat(boat) then
+        setStatus("BOARD YOUR BOAT")
+        return nil
+    end
 
-card(
-    Strategy,
-    "BEFORE ENTERING",
-    "01 / Check your equipped fruit.\n02 / Remember that the entrance summons copies of participating players.\n03 / Bring no more than four players.\n04 / Prepare for your own Fighting Style, Fruit, Sword and Gun moves.",
-    135
-)
+    local seat = getBoatSeat(boat)
 
-card(
-    Strategy,
-    "AFTER TWO KEYS",
-    "EXTRACT:\nKeep the rewards already collected.\n\nCHALLENGE THE BOSS:\nPotentially multiply your rewards depending on your grade.\n\nWARNING:\nLosing the boss fight removes 50% of your accumulated rewards.",
-    135
-)
+    if not seat then
+        return nil
+    end
 
-card(
-    Strategy,
-    "REWARDS",
-    "Beli\nFragments\nGreen Shards\nBlue Shards\nTwo random Relics\n\nPrismatic Shards are tied to defeating the boss associated with your equipped fruit.",
-    122
-)
+    local origin = seat.Position
 
-card(
-    Strategy,
-    "BOSS ROUTES",
-    "SKYWARD: Fallen Seraph / Terror of the Skies\nDEMONIC: Silent Martyr / Abyss Walker\nCRYSTAL: Frost Warden\nBURNING: Ashen Tyrant\nDRAGONIC: Aetherion\nVENOM: Noxious",
-    135
-)
+    for step = 0, 119 do
+        if not isRunning() then return nil end
 
---// SETTINGS
+        local found = findDungeonEntrance()
 
-card(
-    Settings,
-    "INTERFACE",
-    "Sakura theme / rounded components\nDrag the title bar to reposition the hub.\nPress RightShift to toggle visibility.",
-    92
-)
+        if found then
+            return found
+        end
 
-local UnloadButton = button(Settings, "UNLOAD SAKURA", function()
-    Running = false
-    clearMarkers()
-    ScreenGui:Destroy()
-end)
+        local ring = math.floor(step / 8) + 1
+        local angle = (step % 8) * math.pi / 4
+        local radius = ring * 3500
 
-UnloadButton.BackgroundColor3 = Color3.fromRGB(95, 39, 61)
+        local waypoint = Vector3.new(
+            origin.X + math.cos(angle) * radius,
+            30,
+            origin.Z + math.sin(angle) * radius
+        )
 
-card(
-    Settings,
-    "SCANNER INFORMATION",
-    "The scanner reads names of client-visible Workspace objects. If the game's internal object names differ from their visible names, an object may not appear in the results.",
-    100
-)
+        setDetails(string.format(
+            "Search ring %d / 15 | Target: %s",
+            ring,
+            SelectedDungeon
+        ))
 
---// FIX PAGE VISIBILITY
+        local result = moveBoatTo(waypoint, true)
 
-showPage("Overview")
+        if typeof(result) == "table" and result.Object then
+            return result
+        end
+    end
 
---// KEYBIND
+    setStatus("SEARCH LIMIT REACHED")
+    setDetails("No matching entrance was detected.")
 
-UIS.InputBegan:Connect(function(input, processed)
-    if processed then
+    return nil
+end
+
+--==================================================
+-- ENEMY SYSTEM
+--==================================================
+
+local function getEnemyFolder()
+    return Workspace:FindFirstChild("Enemies")
+end
+
+local function getEnemyRoot(model)
+    if not model then return nil end
+
+    return model:FindFirstChild("HumanoidRootPart")
+        or model.PrimaryPart
+        or model:FindFirstChildWhichIsA("BasePart")
+end
+
+local function isValidEnemy(model)
+    if not model or not model:IsA("Model") then
+        return false
+    end
+
+    if Players:GetPlayerFromCharacter(model) then
+        return false
+    end
+
+    local humanoid = model:FindFirstChildOfClass("Humanoid")
+    local root = getEnemyRoot(model)
+
+    return humanoid ~= nil
+        and root ~= nil
+        and humanoid.Health > 0
+end
+
+local function findNearestEnemy(position, maximumDistance)
+    local folder = getEnemyFolder()
+
+    if not folder then return nil end
+
+    local best
+    local bestDistance = maximumDistance or 2000
+
+    for _, model in ipairs(folder:GetChildren()) do
+        if isValidEnemy(model) then
+            local root = getEnemyRoot(model)
+            local distance = (root.Position - position).Magnitude
+
+            if distance < bestDistance then
+                bestDistance = distance
+                best = model
+            end
+        end
+    end
+
+    return best
+end
+
+local function findBoss()
+    local folder = getEnemyFolder()
+
+    if not folder then return nil end
+
+    local bossNames = Bosses[SelectedDungeon] or {}
+
+    for _, model in ipairs(folder:GetChildren()) do
+        for _, name in ipairs(bossNames) do
+            if contains(model.Name, name) and isValidEnemy(model) then
+                return model
+            end
+        end
+    end
+
+    return nil
+end
+
+--==================================================
+-- ATTACK SYSTEM
+--==================================================
+
+local function equipWeapon()
+    local character = getCharacter()
+    local humanoid = getHumanoid()
+
+    if not character or not humanoid then
         return
     end
 
-    if input.KeyCode == Config.Keybind then
-        if Running then
-            Main.Visible = not Main.Visible
-            Config.Visible = Main.Visible
+    for _, tool in ipairs(character:GetChildren()) do
+        if tool:IsA("Tool") then
+            return tool
         end
     end
-end)
 
---// BACKGROUND LOOPS
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
 
-task.spawn(function()
-    while Running do
-        if AutoScan then
-            pcall(scanWorkspace)
+    if backpack then
+        for _, tool in ipairs(backpack:GetChildren()) do
+            if tool:IsA("Tool") then
+                pcall(function()
+                    humanoid:EquipTool(tool)
+                end)
+
+                return tool
+            end
+        end
+    end
+end
+
+local function clickAttack()
+    if type(mouse1click) == "function" then
+        pcall(mouse1click)
+        return
+    end
+
+    pcall(function()
+        VirtualInputManager:SendMouseButtonEvent(
+            0, 0, 0, true, game, 0
+        )
+
+        VirtualInputManager:SendMouseButtonEvent(
+            0, 0, 0, false, game, 0
+        )
+    end)
+end
+
+local function attackModel(model)
+    if not Config.AutoCombat then return end
+
+    local root = getRoot()
+    local targetRoot = getEnemyRoot(model)
+    local humanoid = model and model:FindFirstChildOfClass("Humanoid")
+
+    if not root or not targetRoot or not humanoid then
+        return
+    end
+
+    equipWeapon()
+
+    setStatus("ATTACKING")
+    setDetails("Target: " .. model.Name)
+
+    while isRunning()
+        and model.Parent
+        and humanoid.Health > 0 do
+
+        root = getRoot()
+
+        if not root or not targetRoot.Parent then
+            break
         end
 
-        task.wait(Config.ScanInterval)
-    end
-end)
-
-task.spawn(function()
-    while Running do
-        if TimerStartedAt then
-            updateTimer()
+        if (root.Position - targetRoot.Position).Magnitude > 16 then
+            root.CFrame = CFrame.lookAt(
+                targetRoot.Position + Vector3.new(0, 7, 4),
+                targetRoot.Position
+            )
         end
 
-        task.wait(0.1)
+        clickAttack()
+
+        task.wait(Config.AttackDelay)
+    end
+end
+
+local function clearNearbyEnemies(center, radius, maxTime)
+    local start = os.clock()
+    local emptySince
+
+    while isRunning() and os.clock() - start < maxTime do
+        local target = findNearestEnemy(center, radius)
+
+        if target then
+            emptySince = nil
+            attackModel(target)
+        else
+            emptySince = emptySince or os.clock()
+
+            if os.clock() - emptySince > 8 then
+                return true
+            end
+
+            task.wait(0.25)
+        end
+    end
+
+    return false
+end
+
+--==================================================
+-- KEY COLLECTION
+--==================================================
+
+local function countInventoryKeys()
+    local count = 0
+
+    local containers = {
+        LocalPlayer:FindFirstChildOfClass("Backpack"),
+        getCharacter()
+    }
+
+    for _, container in ipairs(containers) do
+        if container then
+            for _, item in ipairs(container:GetChildren()) do
+                if contains(item.Name, "key") then
+                    count += 1
+                end
+            end
+        end
+    end
+
+    return count
+end
+
+local function readGuiKeyCount()
+    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+
+    if not playerGui then return 0 end
+
+    for _, object in ipairs(playerGui:GetDescendants()) do
+        if object:IsA("TextLabel") or object:IsA("TextButton") then
+            if contains(object.Text, "key") then
+                local current, maximum = object.Text:match("(%d+)%s*/%s*(%d+)")
+
+                if current and tonumber(maximum) == 2 then
+                    return tonumber(current)
+                end
+            end
+        end
+    end
+
+    return 0
+end
+
+local function findDungeonKeys()
+    local results = {}
+
+    for _, object in ipairs(Workspace:GetDescendants()) do
+        if object:IsA("Model") and contains(object.Name, "key") then
+            local part = getPart(object)
+
+            if part then
+                table.insert(results, {
+                    Object = object,
+                    Part = part
+                })
+            end
+        end
+    end
+
+    return results
+end
+
+local function collectDungeonKey(entry)
+    local object = entry.Object
+    local part = entry.Part
+
+    if not object.Parent or not part.Parent then
+        return false
+    end
+
+    local lastAttempt = AttemptedKeys[object] or 0
+
+    if os.clock() - lastAttempt < 3 then
+        return false
+    end
+
+    AttemptedKeys[object] = os.clock()
+
+    movePlayerTo(part.Position)
+
+    task.wait(0.15)
+
+    interact(object)
+
+    task.wait(0.5)
+
+    if not object.Parent then
+        CollectedKeys = math.min(2, CollectedKeys + 1)
+        return true
+    end
+
+    return false
+end
+
+local function collectTwoKeys()
+    setStatus("COLLECTING KEYS")
+
+    local deadline = os.clock() + 300
+
+    while isRunning() and os.clock() < deadline do
+        local progress = math.max(
+            CollectedKeys,
+            countInventoryKeys(),
+            readGuiKeyCount()
+        )
+
+        CollectedKeys = math.min(progress, 2)
+
+        if CollectedKeys >= 2 then
+            return true
+        end
+
+        setDetails(string.format(
+            "Keys: %d / 2",
+            CollectedKeys
+        ))
+
+        if Config.AutoCollectKeys then
+            for _, entry in ipairs(findDungeonKeys()) do
+                if not isRunning() then return false end
+
+                collectDungeonKey(entry)
+            end
+        end
+
+        if CollectedKeys < 2 then
+            local root = getRoot()
+
+            if root then
+                local enemy = findNearestEnemy(root.Position, 2000)
+
+                if enemy then
+                    attackModel(enemy)
+                end
+            end
+        end
+
+        task.wait(0.3)
+    end
+
+    return false
+end
+
+--==================================================
+-- BOSS
+--==================================================
+
+local function fightBoss()
+    setStatus("FINDING BOSS")
+
+    local deadline = os.clock() + 180
+
+    while isRunning() and os.clock() < deadline do
+        local boss = findBoss()
+
+        if boss then
+            setStatus("BOSS FIGHT")
+            attackModel(boss)
+
+            task.wait(1)
+
+            if not isValidEnemy(boss) then
+                return true
+            end
+        else
+            setDetails("Waiting for " .. SelectedDungeon .. " boss...")
+            task.wait(0.5)
+        end
+    end
+
+    return false
+end
+
+--==================================================
+-- DUNGEON RUN
+--==================================================
+
+local function enterDungeon(entrance)
+    local entranceObject = entrance.Object
+    local entrancePart = entrance.Part
+
+    setStatus("APPROACHING ENTRANCE")
+
+    stopBoatMovement()
+
+    local humanoid = getHumanoid()
+
+    if humanoid then
+        humanoid.Sit = false
+    end
+
+    movePlayerTo(entrancePart.Position)
+
+    task.wait(0.5)
+
+    setStatus("ACTIVATING ENTRANCE")
+    interact(entranceObject)
+
+    task.wait(2)
+
+    setStatus("CLEARING ENTRANCE COPIES")
+
+    clearNearbyEnemies(
+        entrancePart.Position,
+        1500,
+        150
+    )
+
+    if not isRunning() then return "STOPPED" end
+
+    setStatus("WAITING FOR PORTAL")
+
+    local portal
+
+    for _ = 1, 80 do
+        if not isRunning() then return "STOPPED" end
+
+        portal = findPortal(entrancePart.Position)
+
+        if portal then break end
+
+        task.wait(0.5)
+    end
+
+    if not portal then
+        setStatus("PORTAL NOT FOUND")
+        return "RETRY"
+    end
+
+    if not portalMatchesSelection(portal, entranceObject) then
+        setStatus("WRONG DUNGEON VARIANT")
+        setDetails("Waiting for the selected entrance variant.")
+        return "RETRY"
+    end
+
+    local portalPart = getPart(portal)
+
+    if not portalPart then
+        return "RETRY"
+    end
+
+    movePlayerTo(portalPart.Position)
+    interact(portal)
+
+    task.wait(3)
+
+    if not isRunning() then return "STOPPED" end
+
+    setStatus("DUNGEON ENTERED")
+
+    if not collectTwoKeys() then
+        setStatus("KEY COLLECTION TIMEOUT")
+        return "STOPPED"
+    end
+
+    if not isRunning() then return "STOPPED" end
+
+    setStatus("BOSS ENCOUNTER")
+
+    if fightBoss() then
+        setStatus("DUNGEON CLEARED")
+        setDetails("Boss defeated. Run finished.")
+        return "COMPLETE"
+    end
+
+    setStatus("BOSS NOT FOUND")
+    return "STOPPED"
+end
+
+--==================================================
+-- MAIN AUTOMATION
+--==================================================
+
+local function runAutomation()
+    IgnoredEntrances = {}
+    AttemptedKeys = {}
+    CollectedKeys = 0
+
+    if not getRoot() or not getHumanoid() then
+        setStatus("CHARACTER NOT READY")
+        return
+    end
+
+    for attempt = 1, 20 do
+        if not isRunning() then break end
+
+        setStatus("SEARCHING")
+        setDetails("Attempt " .. attempt .. " / 20")
+
+        local entrance = searchForDungeon()
+
+        if not isRunning() then break end
+
+        if not entrance then
+            setStatus("NO ENTRANCE FOUND")
+            break
+        end
+
+        setStatus("DUNGEON FOUND")
+
+        setDetails(string.format(
+            "%s | %.0f studs away",
+            SelectedDungeon,
+            entrance.Distance
+        ))
+
+        local result = enterDungeon(entrance)
+
+        if result == "COMPLETE" then
+            break
+        elseif result == "RETRY" then
+            IgnoredEntrances[entrance.Object] = true
+            task.wait(2)
+        else
+            break
+        end
+    end
+
+    Active = false
+
+    stopBoatMovement()
+
+    if Alive then
+        StartButton.Text = "START AUTOMATION"
+
+        if Status.Text ~= "DUNGEON CLEARED" then
+            Status.Text = "STOPPED"
+            Status.TextColor3 = Theme.Muted
+        end
+    end
+end
+
+--==================================================
+-- RECONNECT START BUTTON
+--==================================================
+
+StartButton.Activated:Connect(function()
+    -- The initial button callback is replaced by this handler.
+end)
+
+-- Replace the initial callback with an explicit run handler.
+
+local startingConnection
+
+startingConnection = StartButton.Activated:Connect(function()
+    if Active then
+        Active = false
+        stopBoatMovement()
+        StartButton.Text = "START AUTOMATION"
+        setStatus("STOPPED")
+    else
+        Active = true
+        StartButton.Text = "STOP AUTOMATION"
+        setStatus("INITIALIZING")
+
+        task.spawn(function()
+            local success, err = xpcall(
+                runAutomation,
+                debug.traceback
+            )
+
+            if not success then
+                warn("[Sakura] " .. tostring(err))
+
+                Active = false
+                stopBoatMovement()
+
+                if Alive then
+                    StartButton.Text = "START AUTOMATION"
+                    setStatus("ERROR - CHECK F8")
+                end
+            end
+        end)
     end
 end)
 
-task.spawn(function()
-    while Running do
-        updateOverview()
-        task.wait(3)
+--==================================================
+-- KEYBIND
+--==================================================
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        Main.Visible = not Main.Visible
     end
 end)
 
---// STARTUP
+--==================================================
+-- CLEANUP
+--==================================================
 
-scanWorkspace()
-notify("Sakura Sea Dungeon Hub loaded.")
+local function unload()
+    Alive = false
+    Active = false
 
-print("[Sakura] Sea Dungeon Hub loaded successfully.")
-print("[Sakura] Toggle: RightShift")
-print("[Sakura] Current page: " .. CurrentPage)
+    stopBoatMovement()
+
+    ScreenGui:Destroy()
+end
+
+print("[Sakura] Sea Dungeon v2 loaded.")
+print("[Sakura] RightShift toggles the interface.")
